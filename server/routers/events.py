@@ -15,6 +15,7 @@ from ..locks import get_write_lock
 from ..models import (
     ElementOut,
     EventAccepted,
+    EventIn,
     EventOut,
     EventsBatchIn,
     EventsBatchOut,
@@ -119,17 +120,10 @@ def _apply_events(events: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
     return elements
 
 
-# ---------- Routes ----------
-
-@router.get("/{id_or_slug}/snapshot", response_model=SnapshotOut)
-async def get_snapshot(
-    id_or_slug: str,
-    client_id: str = Depends(get_current_client),
-    db: aiosqlite.Connection = Depends(get_db),
-) -> SnapshotOut:
-    wb = await get_whiteboard(id_or_slug, db, client_id)
-    wb_id: str = wb["id"]
-
+async def load_elements(
+    wb_id: str, db: aiosqlite.Connection
+) -> tuple[dict[str, dict[str, Any]], int]:
+    """Return (element_id → element state, latest seq) for a board."""
     skip = tuple(_SNAPSHOT_SKIP | _EPHEMERAL)
     placeholders = ",".join("?" * len(skip))
     async with db.execute(
@@ -141,8 +135,75 @@ async def get_snapshot(
         rows = await cur.fetchall()
 
     ev_dicts = [{"type": r["type"], "payload": json.loads(r["payload"]), "ts": r["ts"]} for r in rows]
-    elements_map = _apply_events(ev_dicts)
-    max_seq = max((r["seq"] for r in rows), default=0)
+    return _apply_events(ev_dicts), max((r["seq"] for r in rows), default=0)
+
+
+async def append_events(
+    wb_id: str, client_id: str, events: list[EventIn], db: aiosqlite.Connection
+) -> list[EventAccepted]:
+    """Store events under the board's write lock, then broadcast them."""
+    now = datetime.now(timezone.utc).isoformat()
+    accepted: list[EventAccepted] = []
+    broadcast: list[dict[str, Any]] = []
+
+    async with get_write_lock(wb_id):
+        async with db.execute(
+            "SELECT COALESCE(MAX(seq), 0) FROM events WHERE whiteboard_id = ?", (wb_id,)
+        ) as cur:
+            base_seq: int = (await cur.fetchone())[0]
+
+        for i, ev in enumerate(events):
+            seq = base_seq + i + 1
+            evt_id = "evt_" + uuid.uuid4().hex
+            client_event_id: Optional[str] = ev.payload.get("element_id")
+            await db.execute(
+                "INSERT INTO events (id, whiteboard_id, seq, ts, client_id, type, payload)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (evt_id, wb_id, seq, now, client_id, ev.type.value, json.dumps(ev.payload)),
+            )
+            accepted.append(EventAccepted(seq=seq, id=evt_id, client_event_id=client_event_id))
+            broadcast.append({
+                "seq": seq, "id": evt_id, "ts": now,
+                "client_id": client_id, "type": ev.type.value, "payload": ev.payload,
+            })
+
+            if ev.type == EventType.whiteboard_update:
+                p = ev.payload
+                wb_cols: dict[str, Any] = {}
+                if "title" in p:
+                    wb_cols["title"] = p["title"]
+                if "visibility" in p:
+                    wb_cols["visibility"] = p["visibility"]
+                if "metadata" in p:
+                    wb_cols["metadata"] = json.dumps(p["metadata"])
+                if wb_cols:
+                    set_clause = ", ".join(f"{k} = ?" for k in wb_cols)
+                    await db.execute(
+                        f"UPDATE whiteboards SET {set_clause} WHERE id = ?",
+                        [*wb_cols.values(), wb_id],
+                    )
+
+        await db.execute("UPDATE whiteboards SET updated_at = ? WHERE id = ?", (now, wb_id))
+        await db.commit()
+
+    for msg in broadcast:
+        await pubsub.publish(wb_id, {"type": "event", "event": msg})
+
+    return accepted
+
+
+# ---------- Routes ----------
+
+@router.get("/{id_or_slug}/snapshot", response_model=SnapshotOut)
+async def get_snapshot(
+    id_or_slug: str,
+    client_id: str = Depends(get_current_client),
+    db: aiosqlite.Connection = Depends(get_db),
+) -> SnapshotOut:
+    wb = await get_whiteboard(id_or_slug, db, client_id)
+    wb_id: str = wb["id"]
+
+    elements_map, max_seq = await load_elements(wb_id, db)
 
     return SnapshotOut(
         whiteboard_id=wb_id,
@@ -236,51 +297,4 @@ async def post_events(
     if not storable:
         raise unprocessable("No storable events. cursor.move must be sent over WebSocket.")
 
-    now = datetime.now(timezone.utc).isoformat()
-    accepted: list[EventAccepted] = []
-    broadcast: list[dict[str, Any]] = []
-
-    async with get_write_lock(wb_id):
-        async with db.execute(
-            "SELECT COALESCE(MAX(seq), 0) FROM events WHERE whiteboard_id = ?", (wb_id,)
-        ) as cur:
-            base_seq: int = (await cur.fetchone())[0]
-
-        for i, ev in enumerate(storable):
-            seq = base_seq + i + 1
-            evt_id = "evt_" + uuid.uuid4().hex
-            client_event_id: Optional[str] = ev.payload.get("element_id")
-            await db.execute(
-                "INSERT INTO events (id, whiteboard_id, seq, ts, client_id, type, payload)"
-                " VALUES (?, ?, ?, ?, ?, ?, ?)",
-                (evt_id, wb_id, seq, now, client_id, ev.type.value, json.dumps(ev.payload)),
-            )
-            accepted.append(EventAccepted(seq=seq, id=evt_id, client_event_id=client_event_id))
-            broadcast.append({
-                "seq": seq, "id": evt_id, "ts": now,
-                "client_id": client_id, "type": ev.type.value, "payload": ev.payload,
-            })
-
-            if ev.type == EventType.whiteboard_update:
-                p = ev.payload
-                wb_cols: dict[str, Any] = {}
-                if "title" in p:
-                    wb_cols["title"] = p["title"]
-                if "visibility" in p:
-                    wb_cols["visibility"] = p["visibility"]
-                if "metadata" in p:
-                    wb_cols["metadata"] = json.dumps(p["metadata"])
-                if wb_cols:
-                    set_clause = ", ".join(f"{k} = ?" for k in wb_cols)
-                    await db.execute(
-                        f"UPDATE whiteboards SET {set_clause} WHERE id = ?",
-                        [*wb_cols.values(), wb_id],
-                    )
-
-        await db.execute("UPDATE whiteboards SET updated_at = ? WHERE id = ?", (now, wb_id))
-        await db.commit()
-
-    for msg in broadcast:
-        await pubsub.publish(wb_id, {"type": "event", "event": msg})
-
-    return EventsBatchOut(accepted=accepted)
+    return EventsBatchOut(accepted=await append_events(wb_id, client_id, storable, db))

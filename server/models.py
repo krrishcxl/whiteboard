@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from enum import Enum
-from typing import Annotated, Any, Optional
+from typing import Annotated, Any, Literal, Optional
 
 from pydantic import BaseModel, Field
 
@@ -110,6 +110,33 @@ class SnapshotOut(BaseModel):
     seq: int
     snapshot_at: str
     elements: list[ElementOut]
+
+
+# ---------- AI drawing ----------
+
+class Viewport(BaseModel):
+    """Visible canvas area, in world coordinates."""
+    x: float = Field(allow_inf_nan=False)
+    y: float = Field(allow_inf_nan=False)
+    w: float = Field(allow_inf_nan=False)
+    h: float = Field(allow_inf_nan=False)
+
+
+class ChatTurn(BaseModel):
+    role: Literal["user", "assistant"]
+    text: Annotated[str, Field(max_length=4000)]
+    element_ids: Annotated[list[str], Field(max_length=500)] = []  # elements this turn changed
+
+
+class DrawIn(BaseModel):
+    prompt: Annotated[str, Field(max_length=4000)]
+    history: Annotated[list[ChatTurn], Field(max_length=50)] = []
+    viewport: Optional[Viewport] = None
+
+
+class DrawOut(BaseModel):
+    message: str
+    changes: list[dict[str, Any]]
 
 
 # ---------- Auth ----------

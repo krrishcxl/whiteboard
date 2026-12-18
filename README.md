@@ -114,6 +114,14 @@ Open `http://localhost:8000` after starting the server.
 | `S` | Select — click to select, drag to move, `Delete` to remove |
 | `H` / `Space+drag` | Pan |
 
+### Fill
+
+Tick **Fill** and pick a colour to draw filled rectangles and ellipses. With something selected, it changes that item's fill instead, including pen drawings.
+
+### Touch
+
+One finger uses the current tool. Two fingers pan and pinch to zoom. Selecting something shows a **Delete** button. With a stylus, stray finger and palm touches are ignored while you draw.
+
 ### Keyboard shortcuts
 
 | Shortcut | Action |
@@ -146,6 +154,17 @@ Undo and redo are infinite and track three action types:
 | Move | Moves back by the same amount | Moves forward again |
 
 All undo/redo operations are synced to the server so other connected clients see the changes immediately.
+
+### Chat
+
+Chat with the AI artist in the panel on the right. Describe a drawing, then refine it: "make it bigger", "now add a tree", "what's on this board?". **Enter** sends, `Shift+Enter` adds a line, and one undo reverts everything a reply changed.
+
+- **Desktop:** docked on the right. Drag its left edge to resize, or undock it and drag it by its header. **Chat** in the top bar shows or hides it.
+- **Small screens:** opens as a bottom sheet, with the tools in a scrolling strip on top.
+
+Conversations are saved per board in your browser, not on the server. Recent messages are sent to the AI with each request.
+
+It uses the model in `WB_MODEL` (default `gpt-4o`) and the matching API key from `.env`. The server makes the AI call, so anyone who can reach the server can use your key. Unlike the CLI, it never runs generated code: the model returns drawing events, which the server validates.
 
 ### Board management
 
@@ -254,6 +273,7 @@ curl -X POST http://localhost:8000/api/v1/auth/token \
 | `GET`  | `/whiteboards/:id/snapshot` | Current canvas state (all elements)  |
 | `GET`  | `/whiteboards/:id/events`   | Event log with filtering             |
 | `POST` | `/whiteboards/:id/events`   | Append events (draw / modify canvas) |
+| `POST` | `/whiteboards/:id/draw`     | Draw from a chat `prompt` using AI   |
 
 **Event log query params:**
 
@@ -309,7 +329,8 @@ Server replays missed events, then streams live.
     "color":   "#e03131",
     "width":   3,
     "opacity": 1.0,
-    "tool":    "pen"
+    "tool":    "pen",
+    "fill":    "#ffc9c9"   // optional: fills the polygon formed by the points
   }
 }
 ```

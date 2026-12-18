@@ -2,9 +2,9 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, interactive-widget=resizes-content">
   <title>Whiteboard AI</title>
-  <link rel="stylesheet" href="/static/style.css">
+  <link rel="stylesheet" href="/static/style.css?v=2">
 </head>
 <body>
 <div id="app">
@@ -18,6 +18,7 @@
     <div class="hdr-r">
       <button class="btn" id="btn-new">New</button>
       <button class="btn" id="btn-open">Open</button>
+      <button class="btn" id="btn-chat" aria-controls="chat" aria-expanded="false">Chat</button>
       <div id="conn-dot" class="conn-dot" title="Disconnected"></div>
     </div>
   </header>
@@ -75,6 +76,12 @@
     <div id="palette"></div>
     <input type="color" id="color-custom" value="#1e1e1e" title="Custom colour">
 
+    <!-- Fill -->
+    <div class="fill-row">
+      <label><input type="checkbox" id="fill-on"> Fill</label>
+      <input type="color" id="fill-color" value="#ffd43b" title="Fill colour" aria-label="Fill colour">
+    </div>
+
     <div class="tsep"></div>
 
     <!-- Stroke width -->
@@ -120,7 +127,34 @@
       <textarea id="text-in" spellcheck="false" rows="1"></textarea>
     </div>
     <div id="cursors"></div>
+    <button id="btn-delete" hidden>
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13"/></svg>
+      <span id="btn-delete-lbl">Delete</span>
+    </button>
   </main>
+
+  <aside id="chat" aria-label="Chat with the AI artist" hidden>
+    <div id="chat-resize" role="separator" aria-orientation="vertical" aria-label="Resize chat" tabindex="0"></div>
+    <div id="chat-hdr">
+      <h2>Chat</h2>
+      <button class="chat-btn" id="chat-clear" title="Clear conversation" aria-label="Clear conversation">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13"/></svg>
+      </button>
+      <button class="chat-btn" id="chat-dock">
+        <svg class="ico-float" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 4h6v6M20 4l-9 9M18 14v6H4V6h6"/></svg>
+        <svg class="ico-dock" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M15 4v16"/></svg>
+      </button>
+      <button class="chat-btn" id="chat-close" title="Close chat" aria-label="Close chat">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M6 6l12 12M18 6L6 18"/></svg>
+      </button>
+    </div>
+    <div id="chat-log" role="log" tabindex="0" aria-label="Conversation"></div>
+    <form id="chat-form">
+      <textarea id="chat-in" rows="1" maxlength="4000" aria-label="Message"
+        placeholder="Describe what to draw or change…"></textarea>
+      <button type="submit" class="btn btn-primary" id="chat-send">Send</button>
+    </form>
+  </aside>
 
 </div>
 
@@ -144,6 +178,6 @@
   </div>
 </div>
 
-<script src="/static/app.js"></script>
+<script src="/static/app.js?v=2"></script>
 </body>
 </html>

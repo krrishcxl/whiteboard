@@ -21,16 +21,17 @@ const S = {
   boardId: null, boardTitle: null, lastSeq: 0,
   elements: new Map(),
   cam: { x: 0, y: 0, scale: 1 },
-  tool: 'pen', color: '#1e1e1e', strokeWidth: 3, opacity: 1.0,
+  tool: 'pen', color: '#1e1e1e', strokeWidth: 3, opacity: 1.0, fill: 'transparent',
   drawing: false, panning: false, panStart: null,
   pts: [], shapeStart: null, currentId: null,
   ws: null, wsReady: false,
-  undoStack: [],   // [{type:'create'|'delete'|'move', ...}]
+  undoStack: [],   // [{type:'create'|'delete'|'move'|'change', ...}]
   redoStack: [],
   cursorColors: new Map(),
   spaceDown: false,
   // select tool
   selected: new Set(),
+  textTap: false,
   selectDrag: null,  // { lastWx, lastWy, totalDx, totalDy }
 }
 
@@ -191,6 +192,11 @@ function applyEvent(ev) {
   }
 }
 
+// crypto.randomUUID is missing on plain-http pages, e.g. a phone opening the server by IP
+function newId() {
+  return 'el-' + [...crypto.getRandomValues(new Uint8Array(16))].map(b => b.toString(16).padStart(2, '0')).join('')
+}
+
 function addLocal(eid, type, z_index, data) {
   S.elements.set(eid, {
     element_id: eid, type,
@@ -239,9 +245,31 @@ function renderAll() {
     .sort((a, b) => a.z_index - b.z_index)
   for (const el of sorted) renderEl(mainCtx, el)
   mainCtx.restore()
+  updateDeleteBtn()
 }
 
-function clearOver() { clearCtx(overCtx, overCvs) }
+function clearOver() { clearCtx(overCtx, overCvs); updateDeleteBtn() }
+
+function selectedLive() {
+  return [...S.selected].filter(eid => S.elements.has(eid) && !S.elements.get(eid).deleted)
+}
+
+// Touch screens have no Delete key, so CSS shows this button there
+function updateDeleteBtn() {
+  const n = selectedLive().length
+  $('btn-delete').hidden = !n
+  $('btn-delete-lbl').textContent = n > 1 ? `Delete ${n} items` : 'Delete'
+}
+
+function deleteSelected() {
+  const element_ids = selectedLive()
+  if (element_ids.length) {
+    pushAction({ type: 'delete', snapshots: element_ids.map(snapshotEl) })
+    for (const eid of element_ids) S.elements.get(eid).deleted = true
+    postEvent({ type: 'element.delete', payload: { element_ids } })
+  }
+  S.selected.clear(); renderAll(); clearOver()
+}
 
 function renderEl(ctx, el) {
   ctx.save()
@@ -267,6 +295,7 @@ function drawStroke(ctx, d) {
   ctx.beginPath()
   ctx.moveTo(d.points[0][0], d.points[0][1])
   for (let i = 1; i < d.points.length; i++) ctx.lineTo(d.points[i][0], d.points[i][1])
+  if (d.fill && d.fill !== 'transparent') { ctx.fillStyle = d.fill; ctx.fill() }
   ctx.stroke()
 }
 
@@ -333,7 +362,7 @@ function doZoom(factor, cx, cy) {
   S.cam.scale = Math.min(20, Math.max(0.05, prev * factor))
   S.cam.x = cx - (cx - S.cam.x) * (S.cam.scale / prev)
   S.cam.y = cy - (cy - S.cam.y) * (S.cam.scale / prev)
-  renderBg(); renderAll(); updateZoomLbl()
+  renderBg(); renderAll(); drawSelectionOverlay(); updateZoomLbl()
 }
 
 function updateZoomLbl() { $('zoom-lbl').textContent = Math.round(S.cam.scale * 100) + '%' }
@@ -375,8 +404,8 @@ function elBounds(el) {
   return null
 }
 
-function hitTest(wx, wy) {
-  const tol = 6 / S.cam.scale
+function hitTest(wx, wy, tolPx = 6) {
+  const tol = tolPx / S.cam.scale
   return [...S.elements.values()]
     .filter(el => !el.deleted)
     .sort((a, b) => b.z_index - a.z_index)
@@ -418,17 +447,101 @@ function drawSelectionOverlay() {
   overCtx.restore()
 }
 
-// ─── Mouse / touch handlers ───────────────────────────────────────────────────
-overCvs.addEventListener('mousedown',  onDown)
-overCvs.addEventListener('mousemove',  onMove)
-overCvs.addEventListener('mouseup',    onUp)
-overCvs.addEventListener('mouseleave', onUp)
+// ─── Pointer input (mouse, touch, stylus) ─────────────────────────────────────
+// One pointer at a time drives the current tool; two fingers pan and zoom.
+const ptr = {
+  active: null,         // { id, type, x, y, moved } — the pointer driving the tool
+  touches: new Map(),   // pointerId → { x, y } for fingers on the canvas
+  pinch: null,          // { ids, x, y, dist }
+}
+const STRAY_TOUCH_PX = 24   // once a stroke is this long, a second finger is a stray touch
+
+overCvs.addEventListener('pointerdown',   onPointerDown)
+overCvs.addEventListener('pointermove',   onPointerMove)
+overCvs.addEventListener('pointerup',     e => onPointerEnd(e, false))
+overCvs.addEventListener('pointercancel', e => onPointerEnd(e, true))
 overCvs.addEventListener('wheel', onWheel, { passive: false })
+// Text opens on click, the last event of a tap: any earlier, and the mouse events browsers
+// simulate after a touch would land on the new text box and close it
+overCvs.addEventListener('click', e => {
+  if (!S.textTap) return
+  S.textTap = false
+  openTextInput(...worldPt(e))
+})
+// Keep the canvas from taking focus
+overCvs.addEventListener('mousedown', e => e.preventDefault())
+
+function onPointerDown(e) {
+  if (!S.boardId || e.button !== 0) return
+  const touch = e.pointerType === 'touch'
+  if (touch) ptr.touches.set(e.pointerId, { x: e.clientX, y: e.clientY })
+
+  // A stylus takes over from a resting palm
+  if (e.pointerType === 'pen' && (ptr.pinch || ptr.active?.type === 'touch')) { ptr.pinch = null; cancelGesture() }
+
+  if (ptr.active || ptr.pinch) {
+    if (touch && ptr.active?.type === 'touch' && ptr.touches.size === 2
+        && (S.panning || ptr.active.moved < STRAY_TOUCH_PX)) {
+      cancelGesture()
+      startPinch()
+    }
+    return
+  }
+  if (touch && ptr.touches.size > 1) return   // fingers left over from a pinch
+
+  S.textTap = false
+  document.activeElement?.blur()   // commits an open text box and hides the phone keyboard
+  try { overCvs.setPointerCapture(e.pointerId) } catch (_) {}
+  ptr.active = { id: e.pointerId, type: e.pointerType, x: e.clientX, y: e.clientY, moved: 0 }
+  onDown(e)
+}
+
+function onPointerMove(e) {
+  if (ptr.touches.has(e.pointerId)) ptr.touches.set(e.pointerId, { x: e.clientX, y: e.clientY })
+  if (ptr.pinch) { movePinch(); return }
+  const a = ptr.active
+  if (a ? a.id !== e.pointerId : e.pointerType === 'touch') return
+  if (a) a.moved = Math.max(a.moved, Math.hypot(e.clientX - a.x, e.clientY - a.y))
+  onMove(e)
+}
+
+function onPointerEnd(e, cancelled) {
+  ptr.touches.delete(e.pointerId)
+  if (ptr.pinch?.ids.includes(e.pointerId)) ptr.pinch = null
+  if (ptr.active?.id !== e.pointerId) return
+  if (cancelled) { cancelGesture(); return }
+  ptr.active = null
+  onUp(e)
+}
+
+// Abandon whatever the active pointer was doing, without saving it
+function cancelGesture() {
+  ptr.active = null
+  if (S.selectDrag) applyMoveLocally([...S.selected], -S.selectDrag.totalDx, -S.selectDrag.totalDy)
+  S.drawing = S.panning = S.textTap = false
+  S.panStart = S.currentId = S.selectDrag = null
+  renderAll(); drawSelectionOverlay()
+}
+
+function pinchState(ids) {
+  const [a, b] = ids.map(id => ptr.touches.get(id))
+  const r = overCvs.getBoundingClientRect()
+  return {
+    ids, x: (a.x + b.x) / 2 - r.left, y: (a.y + b.y) / 2 - r.top,
+    dist: Math.max(1, Math.hypot(a.x - b.x, a.y - b.y)),
+  }
+}
+
+function startPinch() { ptr.pinch = pinchState([...ptr.touches.keys()]) }
+
+function movePinch() {
+  const from = ptr.pinch, to = ptr.pinch = pinchState(from.ids)
+  S.cam.x += to.x - from.x
+  S.cam.y += to.y - from.y
+  doZoom(to.dist / from.dist, to.x, to.y)
+}
 
 function onDown(e) {
-  if (!S.boardId || e.button !== 0) return
-  e.preventDefault()
-
   if (S.spaceDown || S.tool === 'pan') {
     S.panning  = true
     S.panStart = { mx: e.clientX, my: e.clientY, cx: S.cam.x, cy: S.cam.y }
@@ -436,14 +549,15 @@ function onDown(e) {
     return
   }
 
-  if (S.tool === 'text') { const [wx,wy] = worldPt(e); openTextInput(wx, wy); return }
+  if (S.tool === 'text') { S.textTap = true; return }
 
   if (S.tool === 'select') {
     const [wx, wy] = worldPt(e)
-    const hit = hitTest(wx, wy)
+    const hit = hitTest(wx, wy, e.pointerType === 'touch' ? 14 : 6)
     if (hit) {
       if (!e.shiftKey) S.selected.clear()
       S.selected.add(hit.element_id)
+      if (canFill(hit)) showFill(getFill(hit))
       S.selectDrag = { lastWx: wx, lastWy: wy, totalDx: 0, totalDy: 0 }
     } else {
       S.selected.clear()
@@ -455,7 +569,7 @@ function onDown(e) {
   }
 
   S.drawing   = true
-  S.currentId = 'el-' + crypto.randomUUID().replace(/-/g, '')
+  S.currentId = newId()
   const [wx, wy] = worldPt(e)
 
   if (['pen','marker','eraser'].includes(S.tool)) {
@@ -476,7 +590,7 @@ function onMove(e) {
   if (S.panning && S.panStart) {
     S.cam.x = S.panStart.cx + (e.clientX - S.panStart.mx)
     S.cam.y = S.panStart.cy + (e.clientY - S.panStart.my)
-    renderBg(); renderAll(); clearOver(); return
+    renderBg(); renderAll(); drawSelectionOverlay(); return
   }
 
   if (S.tool === 'select' && S.selectDrag && S.selected.size) {
@@ -513,7 +627,7 @@ function onMove(e) {
     overCtx.save(); applyCam(overCtx)
     drawShape(overCtx, {
       kind: S.tool, x: sx, y: sy, w: wx - sx, h: wy - sy,
-      color: S.color, style: { stroke: S.color, width: S.strokeWidth },
+      color: S.color, style: { stroke: S.color, fill: S.fill, width: S.strokeWidth },
     })
     overCtx.restore()
   }
@@ -524,6 +638,8 @@ function onUp(e) {
     S.panning = false; S.panStart = null
     overCvs.style.cursor = S.spaceDown ? 'grab' : getCursor(); return
   }
+
+  if (S.textTap) return   // the click that follows opens the text box
 
   if (S.tool === 'select') {
     if (S.selectDrag && S.selected.size) {
@@ -567,7 +683,7 @@ function onUp(e) {
     if (Math.abs(w) < 3 && Math.abs(h) < 3) { clearOver(); return }
     const data = {
       kind: S.tool, x: sx, y: sy, w, h,
-      color: S.color, style: { stroke: S.color, fill: 'transparent', width: S.strokeWidth },
+      color: S.color, style: { stroke: S.color, fill: S.fill, width: S.strokeWidth },
     }
     addLocal(eid, 'shape', S.elements.size, data)
     ev = { type: 'element.create', payload: { element_id: eid, type: 'shape', z_index: S.elements.size - 1, data } }
@@ -597,17 +713,22 @@ function openTextInput(wx, wy) {
   wrap.style.left    = cx + 'px'
   wrap.style.top     = cy + 'px'
   wrap.style.display = 'block'
-  input.style.fontSize = Math.max(12, 18 * S.cam.scale) + 'px'
+  // Below 16px, iOS zooms the whole page when the box gets focus
+  input.style.fontSize = Math.max(matchMedia('(pointer: coarse)').matches ? 16 : 12, 18 * S.cam.scale) + 'px'
   input.style.color    = S.color
   input.value = ''
   input.focus()
 
-  const eid = 'el-' + crypto.randomUUID().replace(/-/g, '')
+  const eid = newId()
+
+  function close() {
+    input.onblur = input.onkeydown = null
+    wrap.style.display = 'none'
+    cvArea.scrollTo(0, 0); scrollTo(0, 0)   // undo any scrolling done to reveal the box
+  }
 
   function commit() {
-    wrap.style.display = 'none'
-    input.onblur  = null
-    input.onkeydown = null
+    close()
     const content = input.value.trim()
     if (!content) return
     const data = { x: wx, y: wy, content, size: 18, color: S.color, font: 'sans-serif' }
@@ -619,8 +740,8 @@ function openTextInput(wx, wy) {
 
   input.onblur = commit
   input.onkeydown = ev => {
-    if (ev.key === 'Escape') { input.onblur = null; wrap.style.display = 'none' }
-    if (ev.key === 'Enter' && !ev.shiftKey) { ev.preventDefault(); input.onblur = null; commit() }
+    if (ev.key === 'Escape') close()
+    if (ev.key === 'Enter' && !ev.shiftKey) { ev.preventDefault(); commit() }
     ev.stopPropagation()
   }
 }
@@ -683,6 +804,9 @@ async function undo() {
     applyMoveLocally(action.element_ids, -action.dx, -action.dy)
     renderAll(); drawSelectionOverlay()
     await postEvent({ type: 'element.move', payload: { element_ids: action.element_ids, dx: -action.dx, dy: -action.dy } })
+
+  } else if (action.type === 'change') {
+    await commitChanges(action.changes, 'after', 'before')
   }
 }
 
@@ -712,7 +836,253 @@ async function redo() {
     applyMoveLocally(action.element_ids, action.dx, action.dy)
     renderAll(); drawSelectionOverlay()
     await postEvent({ type: 'element.move', payload: { element_ids: action.element_ids, dx: action.dx, dy: action.dy } })
+
+  } else if (action.type === 'change') {
+    await commitChanges(action.changes, 'before', 'after')
   }
+}
+
+// ─── Grouped changes (AI, fill) ───────────────────────────────────────────────────────────────
+// A 'change' action holds [{ element_id, before, after }]; null means "not on the board".
+function applyChanges(changes, side) {
+  for (const c of changes) {
+    const el = S.elements.get(c.element_id), to = c[side]
+    if (!to) { if (el) el.deleted = true; S.selected.delete(c.element_id); continue }
+    const now = new Date().toISOString()
+    S.elements.set(c.element_id, {
+      created_at: now, seq: null, ...el, updated_at: now,
+      element_id: c.element_id, deleted: false, ...JSON.parse(JSON.stringify(to)),
+    })
+  }
+  const sel = selectedLive().map(eid => S.elements.get(eid)).find(canFill)
+  if (sel) showFill(getFill(sel))   // keep the Fill control in step, e.g. after undo
+  renderAll(); drawSelectionOverlay()
+}
+
+async function commitChanges(changes, from, to) {
+  applyChanges(changes, to)
+  const evs = changes.map(c => {
+    const { element_id } = c
+    if (!c[to])   return { type: 'element.delete', payload: { element_id } }
+    if (!c[from]) return { type: 'element.create', payload: { element_id, ...c[to] } }
+    return { type: 'element.update', payload: { element_id, z_index: c[to].z_index, data: c[to].data } }
+  })
+  for (let i = 0; i < evs.length; i += 500) await postEvents(evs.slice(i, i + 500))
+}
+
+// ─── Chat ─────────────────────────────────────────────────────────────────────
+// Conversations are kept per board in this browser: [{ role, text, ids?, failed? }]
+const CHAT_IDEAS = ['Draw a red house with a blue door', 'Sketch a simple login flowchart', 'What is on this board?']
+const CHAT_KEEP = 100, CHAT_HISTORY = 20
+const smallScreen = matchMedia('(max-width: 768px)')
+const chat = { log: [], busyBoard: null }
+
+const chatKey = boardId => 'wb_chat_' + boardId
+
+function readChat(boardId) {
+  try {
+    const log = JSON.parse(localStorage.getItem(chatKey(boardId)))
+    return Array.isArray(log) ? log : []
+  } catch { return [] }
+}
+
+function addMessage(boardId, msg) {
+  const log = [...(boardId === S.boardId ? chat.log : readChat(boardId)), msg].slice(-CHAT_KEEP)
+  saveChat(boardId, log)
+}
+
+function saveChat(boardId, log) {
+  try { localStorage.setItem(chatKey(boardId), JSON.stringify(log)) } catch (e) { console.warn('chat not saved', e) }
+  if (boardId === S.boardId) { chat.log = log; renderChat() }
+}
+
+function make(tag, className, text) {
+  const el = document.createElement(tag)
+  if (className) el.className = className
+  if (text) el.textContent = text
+  return el
+}
+
+function makeBtn(text, onClick) {
+  const b = make('button', 'btn btn-sm', text)
+  b.type = 'button'; b.disabled = !!chat.busyBoard
+  b.addEventListener('click', onClick)
+  return b
+}
+
+function renderChat() {
+  const box = $('chat-log'), pending = chat.busyBoard === S.boardId && !!S.boardId
+  box.replaceChildren()
+
+  if (!chat.log.length && !pending) {
+    const empty = make('div', 'chat-empty', 'Tell me what to draw, then keep chatting to refine it.')
+    for (const idea of CHAT_IDEAS) empty.append(makeBtn(idea, () => sendMessage(idea)))
+    box.append(empty)
+  }
+  chat.log.forEach((m, i) => {
+    const el = make('div', 'msg ' + (m.failed ? 'error' : m.role), m.text)
+    if (m.ids?.length) el.append(make('span', 'msg-meta', `${m.ids.length} element${m.ids.length > 1 ? 's' : ''} changed`))
+    if (m.failed && i === chat.log.length - 1) el.append(makeBtn('Try again', retryMessage))
+    box.append(el)
+  })
+  if (pending) {
+    const el = make('div', 'msg assistant pending')
+    el.setAttribute('aria-label', 'Drawing')
+    el.append(make('i'), make('i'), make('i'))
+    box.append(el)
+  }
+  $('chat-send').disabled  = !!chat.busyBoard
+  $('chat-clear').disabled = !!chat.busyBoard || !chat.log.length
+  box.scrollTop = box.scrollHeight
+}
+
+function retryMessage() {
+  // Drop the error and the message that caused it, then send that message again
+  const prompt = chat.log.at(-2)?.text
+  if (!prompt || chat.busyBoard) return
+  chat.log = chat.log.slice(0, -2)
+  sendMessage(prompt)
+}
+
+// Recent turns for the model, leaving out failed exchanges
+function chatHistory() {
+  return chat.log
+    .filter((m, i) => !m.failed && !chat.log[i + 1]?.failed)
+    .slice(-CHAT_HISTORY)
+    .map(m => ({ role: m.role, text: m.text, element_ids: m.ids || [] }))
+}
+
+async function sendMessage(prompt) {
+  if (!prompt || chat.busyBoard) return
+  if (!S.boardId) { openModal(); return }
+
+  const boardId = S.boardId
+  const history = chatHistory()
+  const { x, y, scale } = S.cam
+  chat.busyBoard = boardId
+  addMessage(boardId, { role: 'user', text: prompt })
+
+  let reply
+  try {
+    const res = await apiFetch('POST', `/whiteboards/${boardId}/draw`, {
+      prompt, history,
+      viewport: { x: -x / scale, y: -y / scale, w: cvArea.offsetWidth / scale, h: cvArea.offsetHeight / scale },
+    })
+    if (S.boardId === boardId && res.changes.length) {
+      applyChanges(res.changes, 'after')
+      pushAction({ type: 'change', changes: res.changes })
+    }
+    reply = { role: 'assistant', text: res.message || 'Done.', ids: res.changes.map(c => c.element_id) }
+  } catch (e) {
+    reply = { role: 'assistant', text: e.message, failed: true }
+  }
+  chat.busyBoard = null
+  addMessage(boardId, reply)
+  if (S.boardId !== boardId) renderChat()   // re-enable sending on the board now open
+}
+
+function sizeChatInput() {
+  const t = $('chat-in')
+  t.style.height = 'auto'
+  t.style.height = t.scrollHeight + 2 + 'px'
+}
+
+function submitChat() {
+  const input = $('chat-in'), prompt = input.value.trim()
+  if (!prompt || chat.busyBoard) return
+  if (S.boardId) { input.value = ''; sizeChatInput() }
+  sendMessage(prompt)
+}
+
+function toggleChat(open) {
+  $('chat').hidden = !open
+  $('btn-chat').setAttribute('aria-expanded', open)
+  if (!smallScreen.matches) localStorage.setItem('wb_chat_open', open ? '1' : '0')
+  if (open) { sizeChatInput(); $('chat-log').scrollTop = $('chat-log').scrollHeight; placeChat() }
+}
+
+function floatChat(floating) {
+  $('chat').classList.toggle('floating', floating)
+  const label = floating ? 'Dock chat to the right' : 'Undock chat'
+  $('chat-dock').title = label
+  $('chat-dock').setAttribute('aria-label', label)
+  localStorage.setItem('wb_chat_float', floating ? '1' : '0')
+  placeChat()
+  $('chat-log').scrollTop = $('chat-log').scrollHeight
+}
+
+// Move the floating panel, or with no arguments pull it back inside the window
+function placeChat(x, y) {
+  const el = $('chat')
+  if (el.hidden || smallScreen.matches || !el.classList.contains('floating')) return
+  const r = el.getBoundingClientRect()
+  x = Math.max(0, Math.min(x ?? r.left, innerWidth - r.width))
+  y = Math.max(46, Math.min(y ?? r.top, innerHeight - r.height))
+  el.style.setProperty('--chat-x', x + 'px')
+  el.style.setProperty('--chat-y', y + 'px')
+  el.style.setProperty('--chat-r', 'auto')
+}
+
+function setChatWidth(w) {
+  w = Math.round(Math.max(280, Math.min(w, 640, innerWidth * 0.4)))
+  $('chat').style.setProperty('--chat-w', w + 'px')
+  localStorage.setItem('wb_chat_w', w)
+}
+
+// Calls onMove(event, start) while the pointer is held down on el
+function onDrag(el, begin, onMove) {
+  el.addEventListener('pointerdown', e => {
+    const start = e.button === 0 && begin(e)
+    if (!start) return
+    e.preventDefault()
+    el.setPointerCapture(e.pointerId)
+    const move = ev => onMove(ev, start)
+    const end = () => {
+      el.removeEventListener('pointermove', move)
+      el.removeEventListener('pointerup', end)
+      el.removeEventListener('pointercancel', end)
+    }
+    el.addEventListener('pointermove', move)
+    el.addEventListener('pointerup', end)
+    el.addEventListener('pointercancel', end)
+  })
+}
+
+function initChat() {
+  const panel = $('chat'), input = $('chat-in')
+  const savedW = +localStorage.getItem('wb_chat_w')
+  if (savedW) panel.style.setProperty('--chat-w', savedW + 'px')
+  floatChat(localStorage.getItem('wb_chat_float') === '1')
+  const restore = () => toggleChat(!smallScreen.matches && localStorage.getItem('wb_chat_open') !== '0')
+  restore()
+  smallScreen.addEventListener('change', restore)
+  addEventListener('resize', () => placeChat())
+
+  $('btn-chat').addEventListener('click', () => {
+    toggleChat(panel.hidden)
+    if (!panel.hidden) input.focus()
+  })
+  $('chat-close').addEventListener('click', () => { toggleChat(false); $('btn-chat').focus() })
+  $('chat-dock').addEventListener('click', () => floatChat(!panel.classList.contains('floating')))
+  $('chat-clear').addEventListener('click', () => { if (S.boardId && !chat.busyBoard) saveChat(S.boardId, []) })
+  $('chat-form').addEventListener('submit', e => { e.preventDefault(); submitChat() })
+  input.addEventListener('input', sizeChatInput)
+  input.addEventListener('keydown', e => {
+    if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); submitChat() }
+  })
+
+  onDrag($('chat-resize'), () => true, e => setChatWidth(innerWidth - e.clientX))
+  $('chat-resize').addEventListener('keydown', e => {
+    const step = { ArrowLeft: 20, ArrowRight: -20 }[e.key]
+    if (step) { e.preventDefault(); setChatWidth(panel.offsetWidth + step) }
+  })
+  onDrag($('chat-hdr'), e => {
+    if (smallScreen.matches || !panel.classList.contains('floating') || e.target.closest('button')) return null
+    const r = panel.getBoundingClientRect()
+    return { dx: e.clientX - r.left, dy: e.clientY - r.top }
+  }, (e, start) => placeChat(e.clientX - start.dx, e.clientY - start.dy))
+
+  renderChat()
 }
 
 // ─── Board management ─────────────────────────────────────────────────────────
@@ -728,6 +1098,7 @@ async function loadBoard(idOrSlug) {
     S.lastSeq = snap.seq
 
     renderBg(); renderAll()
+    chat.log = readChat(wb.id); renderChat()
     location.hash = wb.slug
     $('board-title').textContent = wb.title
     connectWS(wb.id)
@@ -770,16 +1141,13 @@ function fitAll() {
 
 // ─── Keyboard ─────────────────────────────────────────────────────────────────
 document.addEventListener('keydown', e => {
-  if (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA') return
+  const inCheckbox = e.target.type === 'checkbox' && (e.ctrlKey || e.metaKey)   // undo still works there
+  if ((e.target.tagName === 'INPUT' && !inCheckbox) || e.target.tagName === 'TEXTAREA') return
+  if (e.target.closest?.('#chat')) return   // let the chat's own controls use the keyboard
   if (e.key === ' ')        { e.preventDefault(); S.spaceDown = true; overCvs.style.cursor = 'grab'; return }
   if ((e.key === 'Delete' || e.key === 'Backspace') && S.tool === 'select' && S.selected.size) {
     e.preventDefault()
-    const toDelete = [...S.selected]
-    const snapshots = toDelete.map(snapshotEl).filter(Boolean)
-    toDelete.forEach(eid => { const el = S.elements.get(eid); if (el) el.deleted = true })
-    pushAction({ type: 'delete', snapshots })
-    postEvent({ type: 'element.delete', payload: { element_ids: toDelete } })
-    S.selected.clear(); renderAll(); clearOver()
+    deleteSelected()
     return
   }
   if (e.ctrlKey || e.metaKey) {
@@ -832,6 +1200,36 @@ function setColor(c) {
   document.querySelectorAll('.swatch').forEach(s => s.classList.toggle('active', s.dataset.c === c))
 }
 
+// Fill applies to new rectangles and ellipses, and to whatever is selected
+function canFill(el) {
+  return el.type === 'shape' ? ['rect', 'ellipse'].includes(el.data.kind)
+       : el.type === 'stroke' && el.data.tool !== 'eraser'
+}
+
+function getFill(el) { return (el.type === 'shape' ? el.data.style?.fill : el.data.fill) || 'transparent' }
+
+function showFill(fill) {
+  S.fill = fill
+  $('fill-on').checked = fill !== 'transparent'
+  if (/^#[0-9a-f]{6}$/i.test(fill)) $('fill-color').value = fill
+}
+
+function setFill(fill) {
+  showFill(fill)
+  const state = el => ({ type: el.type, z_index: el.z_index, data: JSON.parse(JSON.stringify(el.data)) })
+  const changes = selectedLive().map(eid => S.elements.get(eid))
+    .filter(el => canFill(el) && getFill(el) !== fill)
+    .map(el => {
+      const before = state(el), after = state(el)
+      if (el.type === 'shape') after.data.style = { ...after.data.style, fill }
+      else after.data.fill = fill
+      return { element_id: el.element_id, before, after }
+    })
+  if (!changes.length) return
+  pushAction({ type: 'change', changes })
+  commitChanges(changes, 'before', 'after')
+}
+
 function openModal()   { $('modal-bg').classList.add('open') }
 function closeModal()  { $('modal-bg').classList.remove('open') }
 function setModalErr(msg) { $('modal-err').textContent = msg }
@@ -840,7 +1238,7 @@ function setModalErr(msg) { $('modal-err').textContent = msg }
 function resizeCvs() {
   const w = cvArea.offsetWidth, h = cvArea.offsetHeight
   for (const c of [bgCvs, mainCvs, overCvs]) { c.width = w; c.height = h }
-  renderBg(); renderAll()
+  renderBg(); renderAll(); drawSelectionOverlay()
 }
 const ro = new ResizeObserver(resizeCvs)
 ro.observe(cvArea)
@@ -867,14 +1265,19 @@ async function init() {
   ws.addEventListener('input', () => { S.strokeWidth = +ws.value; $('w-val').textContent = ws.value })
   const os = $('op-slider')
   os.addEventListener('input', () => { S.opacity = +os.value / 100; $('op-val').textContent = os.value + '%' })
+  $('fill-on').addEventListener('change', e => setFill(e.target.checked ? $('fill-color').value : 'transparent'))
+  $('fill-color').addEventListener('change', e => setFill(e.target.value))   // picking a colour turns fill on
   $('color-custom').addEventListener('input', e => setColor(e.target.value))
 
   // Zoom
   $('btn-zoom-in').addEventListener('click', () => doZoom(1.2, cvArea.offsetWidth/2, cvArea.offsetHeight/2))
   $('btn-zoom-out').addEventListener('click', () => doZoom(1/1.2, cvArea.offsetWidth/2, cvArea.offsetHeight/2))
   $('btn-fit').addEventListener('click', fitAll)
+  $('btn-delete').addEventListener('click', deleteSelected)
   $('btn-undo').addEventListener('click', undo)
   $('btn-redo').addEventListener('click', redo)
+
+  initChat()
 
   // Board mgmt
   $('btn-new').addEventListener('click', openModal)

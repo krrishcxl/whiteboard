@@ -7,6 +7,7 @@ from fastapi.staticfiles import StaticFiles
 
 from .database import init_db
 from .routers import auth as auth_router
+from .routers import draw as draw_router
 from .routers import events as ev_router
 from .routers import whiteboards as wb_router
 from .routers import ws as ws_router
@@ -42,10 +43,23 @@ _PREFIX = "/api/v1"
 app.include_router(auth_router.router, prefix=_PREFIX)
 app.include_router(wb_router.router, prefix=_PREFIX)
 app.include_router(ev_router.router, prefix=_PREFIX)
+app.include_router(draw_router.router, prefix=_PREFIX)
 app.include_router(ws_router.router, prefix=_PREFIX)
 
 
-app.mount("/static", StaticFiles(directory=_FRONTEND), name="static")
+# Browsers may keep files but must check for a newer version before using them;
+# otherwise an updated page can run with an outdated script.
+_REVALIDATE = {"Cache-Control": "no-cache"}
+
+
+class _FreshStaticFiles(StaticFiles):
+    def file_response(self, *args, **kwargs):
+        response = super().file_response(*args, **kwargs)
+        response.headers.update(_REVALIDATE)
+        return response
+
+
+app.mount("/static", _FreshStaticFiles(directory=_FRONTEND), name="static")
 
 
 @app.get("/health", tags=["meta"])
@@ -55,4 +69,4 @@ async def health() -> dict:
 
 @app.get("/", include_in_schema=False)
 async def serve_ui() -> FileResponse:
-    return FileResponse(_FRONTEND / "index.html")
+    return FileResponse(_FRONTEND / "index.html", headers=_REVALIDATE)
