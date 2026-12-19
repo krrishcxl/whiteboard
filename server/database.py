@@ -1,3 +1,5 @@
+from pathlib import Path
+
 import aiosqlite
 from .config import DATABASE_PATH
 
@@ -34,6 +36,7 @@ CREATE INDEX IF NOT EXISTS idx_events_wb_ts  ON events(whiteboard_id, ts);
 
 
 async def init_db() -> None:
+    Path(DATABASE_PATH).parent.mkdir(parents=True, exist_ok=True)
     async with aiosqlite.connect(DATABASE_PATH) as db:
         await db.executescript(_SCHEMA)
         await db.commit()

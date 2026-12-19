@@ -52,34 +52,95 @@ async function initAuth() {
   S.clientId = cid
   // Always get a fresh token — avoids stale tokens when SECRET_KEY changes
   localStorage.removeItem('wb_tok')
-  const r = await apiFetch('POST', '/auth/token', { client_id: cid })
-  S.token = r.token
+  await refreshToken()
 }
 
-async function apiFetch(method, path, body) {
+async function refreshToken() {
+  S.token = (await apiFetch('POST', '/auth/token', { client_id: S.clientId })).token
+}
+
+async function apiFetch(method, path, body, { signal, retried } = {}) {
   const headers = { 'Content-Type': 'application/json' }
   if (S.token) headers['Authorization'] = 'Bearer ' + S.token
   const res = await fetch(API + path, {
-    method, headers,
+    method, headers, signal,
     body: body ? JSON.stringify(body) : undefined,
   })
+  if (res.status === 401 && !retried && path !== '/auth/token') {
+    await refreshToken()   // the server's signing key has changed
+    return apiFetch(method, path, body, { signal, retried: true })
+  }
   if (!res.ok) {
     const e = await res.json().catch(() => ({}))
-    throw new Error(e?.error?.message || `HTTP ${res.status}`)
+    throw Object.assign(new Error(e?.error?.message || `HTTP ${res.status}`), { status: res.status })
   }
   return res.status === 204 ? null : res.json()
 }
 
-async function postEvent(ev) {
-  if (!S.boardId) return
-  try { await apiFetch('POST', `/whiteboards/${S.boardId}/events`, { events: [ev] }) }
-  catch (e) { console.error('event post failed', e) }
+// ─── Saving ───────────────────────────────────────────────────────────────────
+// Changes are sent one batch at a time, in order, and retried until they are saved.
+// Each event has its own id, so the server ignores one that had already arrived.
+const saves = { queue: [], sending: false, tries: 0, timer: null, lost: 0, reason: '' }
+
+const postEvent = ev => postEvents([ev])
+
+// Resolves once the events are saved, or have been refused for good
+function postEvents(evs) {
+  if (!S.boardId || !evs.length) return Promise.resolve()
+  const boardId = S.boardId, batches = []
+  for (let i = 0; i < evs.length; i += 500) {
+    const events = evs.slice(i, i + 500).map(ev => ({ id: newId('evt_'), ...ev }))
+    batches.push(new Promise(done => saves.queue.push({ boardId, events, done })))
+  }
+  // While waiting to retry, let the timer decide when to try again
+  if (!saves.timer) sendSaves()
+  else showSaveState()
+  return Promise.all(batches)
 }
 
-async function postEvents(evs) {
-  if (!S.boardId || !evs.length) return
-  try { await apiFetch('POST', `/whiteboards/${S.boardId}/events`, { events: evs }) }
-  catch (e) { console.error('postEvents failed', e) }
+async function sendSaves() {
+  clearTimeout(saves.timer); saves.timer = null
+  if (saves.sending) return
+  saves.sending = true
+  while (saves.queue.length) {
+    const { boardId, events, done } = saves.queue[0]
+    try {
+      await apiFetch('POST', `/whiteboards/${boardId}/events`, { events }, { signal: AbortSignal.timeout(20000) })
+    } catch (e) {
+      console.error('save failed', e)
+      const refused = e.status >= 400 && e.status < 500 && ![401, 408, 429].includes(e.status)
+      if (!refused) {
+        saves.tries++
+        saves.timer = setTimeout(sendSaves, Math.min(15000, 1000 * 2 ** (saves.tries - 1)))
+        break
+      }
+      saves.lost += events.length   // trying again would not help
+      saves.reason = e.message
+    }
+    saves.queue.shift()
+    saves.tries = 0
+    done()
+  }
+  saves.sending = false
+  showSaveState()
+}
+
+function showSaveState() {
+  const waiting = saves.tries ? saves.queue.reduce((n, b) => n + b.events.length, 0) : 0
+  const count = n => `${n} change${n === 1 ? '' : 's'}`
+  $('save-bar').hidden = !waiting && !saves.lost
+  $('save-bar').classList.toggle('error', !waiting)
+  $('save-msg').textContent = waiting ? `${count(waiting)} not saved yet. Retrying…`
+                                      : `${count(saves.lost)} could not be saved: ${saves.reason}`
+  $('save-btn').textContent = waiting ? 'Retry now' : 'Dismiss'
+}
+
+// Give pending changes to a board a moment to arrive before its saved state is read
+async function settleSaves(boardId) {
+  for (let i = 0; i < 50 && saves.queue.some(b => b.boardId === boardId); i++) {
+    if (saves.timer) sendSaves()
+    await new Promise(r => setTimeout(r, 100))
+  }
 }
 
 function snapshotEl(eid) {
@@ -109,16 +170,23 @@ function connectWS(boardId) {
 
   const ws = new WebSocket(`${WS_ORIGIN}${API}/whiteboards/${boardId}/ws?token=${S.token}`)
   S.ws = ws
+  let opened = false
 
   ws.onopen = () => {
+    opened = true
+    if (saves.timer) sendSaves()   // the server is back
     ws.send(JSON.stringify({ type: 'subscribe', since_seq: S.lastSeq }))
     setDot('online')
     S.wsReady = true
   }
   ws.onclose = () => {
+    if (S.ws !== ws) return   // already replaced by a newer connection
     S.wsReady = false
     setDot('offline')
-    if (S.boardId === boardId) setTimeout(() => connectWS(boardId), 3000)
+    setTimeout(async () => {
+      if (!opened) await refreshToken().catch(() => {})   // it may have refused our token
+      if (S.ws === ws) connectWS(boardId)
+    }, 3000)
   }
   ws.onerror = () => setDot('offline')
   ws.onmessage = e => {
@@ -193,8 +261,8 @@ function applyEvent(ev) {
 }
 
 // crypto.randomUUID is missing on plain-http pages, e.g. a phone opening the server by IP
-function newId() {
-  return 'el-' + [...crypto.getRandomValues(new Uint8Array(16))].map(b => b.toString(16).padStart(2, '0')).join('')
+function newId(prefix = 'el-') {
+  return prefix + [...crypto.getRandomValues(new Uint8Array(16))].map(b => b.toString(16).padStart(2, '0')).join('')
 }
 
 function addLocal(eid, type, z_index, data) {
@@ -872,7 +940,7 @@ async function commitChanges(changes, from, to) {
     if (!c[from]) return { type: 'element.create', payload: { element_id, ...c[to] } }
     return { type: 'element.update', payload: { element_id, z_index: c[to].z_index, data: c[to].data } }
   })
-  for (let i = 0; i < evs.length; i += 500) await postEvents(evs.slice(i, i + 500))
+  await postEvents(evs)
 }
 
 // ─── Chat ─────────────────────────────────────────────────────────────────────
@@ -1098,6 +1166,7 @@ async function loadBoard(idOrSlug) {
     S.boardId = wb.id; S.boardTitle = wb.title
     S.lastSeq = 0; S.elements.clear(); S.undoStack = []; S.redoStack = []; S.selected.clear()
 
+    await settleSaves(wb.id)
     const snap = await apiFetch('GET', `/whiteboards/${wb.id}/snapshot`)
     for (const el of snap.elements) S.elements.set(el.element_id, el)
     S.lastSeq = snap.seq
@@ -1344,6 +1413,14 @@ async function init() {
   $('btn-redo').addEventListener('click', redo)
 
   initChat()
+
+  // Saving
+  $('save-btn').addEventListener('click', () => {
+    if (saves.queue.length) { sendSaves(); return }
+    saves.lost = 0; showSaveState()
+  })
+  addEventListener('online', () => { if (saves.timer) sendSaves() })
+  addEventListener('beforeunload', e => { if (saves.queue.length) e.preventDefault() })
 
   // Board mgmt
   $('btn-new').addEventListener('click', openModal)

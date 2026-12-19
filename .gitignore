@@ -1,5 +1,7 @@
 .venv
 .env
-whiteboard.db
+whiteboard.db*
+data/
+.DS_Store
 __pycache__
 

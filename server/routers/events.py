@@ -10,7 +10,7 @@ from fastapi import APIRouter, Depends, Query
 from ..auth import get_current_client
 from ..database import get_db
 from ..db_helpers import get_whiteboard
-from ..errors import bad_request, unprocessable
+from ..errors import bad_request, conflict, unprocessable
 from ..locks import get_write_lock
 from ..models import (
     ElementOut,
@@ -150,12 +150,27 @@ async def append_events(
         async with db.execute(
             "SELECT COALESCE(MAX(seq), 0) FROM events WHERE whiteboard_id = ?", (wb_id,)
         ) as cur:
-            base_seq: int = (await cur.fetchone())[0]
+            seq: int = (await cur.fetchone())[0]
 
-        for i, ev in enumerate(events):
-            seq = base_seq + i + 1
-            evt_id = "evt_" + uuid.uuid4().hex
+        known: dict[str, int] = {}  # ids already stored, from an earlier attempt
+        ids = [ev.id for ev in events if ev.id]
+        if ids:
+            async with db.execute(
+                f"SELECT id, seq, whiteboard_id, client_id FROM events WHERE id IN ({','.join('?' * len(ids))})", ids
+            ) as cur:
+                async for row in cur:
+                    if row["whiteboard_id"] != wb_id or row["client_id"] != client_id:
+                        raise conflict("An event id is already in use.")
+                    known[row["id"]] = row["seq"]
+
+        for ev in events:
+            evt_id = ev.id or "evt_" + uuid.uuid4().hex
             client_event_id: Optional[str] = ev.payload.get("element_id")
+            if evt_id in known:
+                accepted.append(EventAccepted(seq=known[evt_id], id=evt_id, client_event_id=client_event_id))
+                continue
+            seq += 1
+            known[evt_id] = seq
             await db.execute(
                 "INSERT INTO events (id, whiteboard_id, seq, ts, client_id, type, payload)"
                 " VALUES (?, ?, ?, ?, ?, ?, ?)",

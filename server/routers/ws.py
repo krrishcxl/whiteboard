@@ -5,10 +5,11 @@ from datetime import datetime, timezone
 from typing import Optional
 
 import aiosqlite
-from fastapi import APIRouter, Query, WebSocket, WebSocketDisconnect
+from fastapi import APIRouter, HTTPException, Query, WebSocket, WebSocketDisconnect
 
 from ..auth import _decode as decode_token
 from ..config import DATABASE_PATH
+from ..db_helpers import get_whiteboard
 from ..locks import get_write_lock
 from ..pubsub import pubsub
 from ..routers.events import _EPHEMERAL
@@ -36,17 +37,16 @@ async def whiteboard_ws(
 
     async with aiosqlite.connect(DATABASE_PATH) as db:
         db.row_factory = aiosqlite.Row
-        q = "id = ?" if id_or_slug.startswith("wb_") else "slug = ?"
-        async with db.execute(
-            f"SELECT id FROM whiteboards WHERE {q} AND deleted_at IS NULL", (id_or_slug,)
-        ) as cur:
-            row = await cur.fetchone()
+        try:
+            wb = await get_whiteboard(id_or_slug, db, client_id)  # also enforces visibility
+        except HTTPException:
+            wb = None
 
-    if not row:
+    if not wb:
         await websocket.close(code=4004, reason="whiteboard not found")
         return
 
-    wb_id: str = row["id"]
+    wb_id: str = wb["id"]
     await websocket.accept()
 
     # Expect subscribe handshake

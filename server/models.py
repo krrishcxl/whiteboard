@@ -59,6 +59,8 @@ class WhiteboardListOut(BaseModel):
 # ---------- Events ----------
 
 class EventIn(BaseModel):
+    # Optional client-chosen id: sending the same event again has no further effect
+    id: Optional[Annotated[str, Field(pattern=r"^evt_[0-9a-f]{32}$")]] = None
     type: EventType
     payload: dict[str, Any] = {}
 

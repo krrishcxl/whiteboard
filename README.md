@@ -70,8 +70,8 @@ whiteboard_ai/
 Copy `.env.example` to `.env`:
 
 ```
-SECRET_KEY=change-me-to-a-random-secret
-DATABASE_PATH=whiteboard.db
+SECRET_KEY=          # a long random value, see .env.example
+DATABASE_PATH=data/whiteboard.db
 
 # AI drawing CLI — set whichever provider(s) you want to use
 OPENAI_API_KEY=
@@ -85,8 +85,8 @@ ANTHROPIC_API_KEY=
 
 | Env var             | Default                 | Description                                  |
 |---------------------|-------------------------|----------------------------------------------|
-| `SECRET_KEY`        | dev secret              | JWT signing key — change in prod             |
-| `DATABASE_PATH`     | `whiteboard.db`         | SQLite file path                             |
+| `SECRET_KEY`        | random, per run         | JWT signing key. Set it so tokens survive a restart |
+| `DATABASE_PATH`     | `whiteboard.db`         | SQLite file path; `.env.example` uses `data/`  |
 | `OPENAI_API_KEY`    | —                       | Required when using OpenAI models            |
 | `ANTHROPIC_API_KEY` | —                       | Required when using Anthropic models         |
 | `WB_MODEL`          | `gpt-4o`                | Default model for the CLI                    |
@@ -117,6 +117,10 @@ Open `http://localhost:8000` after starting the server.
 ### Fill
 
 Tick **Fill** and pick a colour to draw filled rectangles and ellipses. With something selected, it changes that item's fill instead, including pen drawings.
+
+### Saving
+
+Changes save as you make them. If the server can't be reached, a notice appears and they are retried until saved. Keep the tab open while it shows.
 
 ### Export
 
