@@ -3,6 +3,10 @@ from collections import defaultdict
 from typing import Any
 
 
+# Internal message: a board's visibility changed, so connections must recheck access
+ACCESS_CHANGED = "access.changed"
+
+
 class PubSub:
     def __init__(self) -> None:
         self._subs: defaultdict[str, list[asyncio.Queue]] = defaultdict(list)

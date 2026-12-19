@@ -13,10 +13,13 @@ pip install -r requirements.txt
 # 2. Copy and fill in .env
 cp .env.example .env
 
-# 3. Start the server
+# 3. Create your account (add --claim-boards to take over boards made before accounts existed)
+python -m server.admin create-user NAME
+
+# 4. Start the server
 uvicorn server.main:app --reload
 
-# 4. Open the browser UI
+# 5. Open the browser UI
 open http://localhost:8000
 ```
 
@@ -40,14 +43,17 @@ whiteboard_ai/
 │   ├── main.py              # App entry point, static file serving
 │   ├── config.py            # Env-var settings (loads .env)
 │   ├── database.py          # SQLite schema & FastAPI dependency
-│   ├── auth.py              # JWT issue / verify
+│   ├── auth.py              # Accounts, passwords, sessions
+│   ├── admin.py             # Command line: accounts and backups
+│   ├── backup.py            # Daily database copies
+│   ├── security.py          # HTTPS enforcement and headers
 │   ├── models.py            # Pydantic request / response models
 │   ├── pubsub.py            # In-memory pub/sub for WebSocket broadcast
 │   ├── locks.py             # Per-whiteboard asyncio.Lock for seq writes
 │   ├── errors.py            # Typed HTTP error helpers
 │   ├── db_helpers.py        # Shared whiteboard fetch + visibility check
 │   └── routers/
-│       ├── auth.py          # POST /auth/token
+│       ├── auth.py          # Sign in, sign out, password, tokens
 │       ├── whiteboards.py   # CRUD: create, list, get, patch, delete
 │       ├── events.py        # GET/POST events + GET snapshot
 │       └── ws.py            # WebSocket (replay, broadcast, ping/pong)
@@ -82,7 +88,8 @@ ANTHROPIC_API_KEY=
 # Optional overrides
 # WB_MODEL=gpt-4o
 # WB_URL=http://localhost:8000
-# WB_CLIENT_ID=draw-cli
+# WB_USERNAME=
+# WB_PASSWORD=
 ```
 
 | Env var             | Default                 | Description                                  |
@@ -94,7 +101,52 @@ ANTHROPIC_API_KEY=
 | `ANTHROPIC_API_KEY` | —                       | Required when using Anthropic models         |
 | `WB_MODEL`          | `gpt-4o`                | Default model for the CLI                    |
 | `WB_URL`            | `http://localhost:8000` | Whiteboard server URL (used by the CLI)      |
-| `WB_CLIENT_ID`      | `draw-cli`              | Client ID for CLI-issued tokens              |
+| `WB_USERNAME`, `WB_PASSWORD` | —              | Account used by the CLI; it asks if missing  |
+| `ALLOW_SIGNUP`      | `false`                 | Lets anyone who can reach the server create an account |
+| `REQUIRE_HTTPS`     | `false`                 | Refuse plain http; set to `true` in production |
+| `BACKUP_KEEP`       | `14`                    | Daily database copies to keep; 0 turns them off |
+| `BACKUP_DIR`        | `backups` beside the database | Where the copies go                     |
+
+---
+
+## Accounts and sharing
+
+Everyone signs in. Create accounts on the command line, or set `ALLOW_SIGNUP=true` to let people sign up themselves.
+
+```bash
+python -m server.admin create-user NAME       # asks for a password
+python -m server.admin reset-password NAME    # also signs them out everywhere
+python -m server.admin claim-boards NAME      # take over boards that belong to no account
+python -m server.admin list-users
+```
+
+New boards are private. The owner can open **Share** to change that:
+
+| Setting              | Who can open and edit it                 | Listed for others |
+|----------------------|------------------------------------------|-------------------|
+| Private              | Only the owner                           | No                |
+| Anyone with the link | Anyone with an account and the link      | No                |
+| Listed for everyone  | Anyone with an account                   | Yes               |
+
+Only the owner can change a board's title or sharing, or delete it.
+
+---
+
+## Production
+
+On a server with Docker, and a domain name pointing at it:
+
+1. Copy `.env.example` to `.env`. Set `SECRET_KEY` and `DOMAIN`.
+2. `docker compose up -d --build`
+3. `docker compose exec app python -m server.admin create-user NAME`
+
+Caddy gets and renews the https certificate; ports 80 and 443 must be open. Boards are in the `board-data` volume, which survives updates. `docker compose down -v` deletes it.
+
+**Without Docker:** set `REQUIRE_HTTPS=true`, run `uvicorn server.main:app --host 127.0.0.1 --port 8000`, and put an https proxy such as Caddy or nginx in front. It must pass on `Host` and `X-Forwarded-Proto`, and support WebSockets.
+
+**One process:** live updates are kept in memory, so the server refuses to start a second process on the same database. Do not use `--workers`.
+
+**Backups:** the server copies the database daily and keeps 14 copies. They are on the same disk, so copy them elsewhere too. To make one now: `python -m server.admin backup`. To restore, stop the server, replace the database file with a copy, delete any `-wal` and `-shm` files beside it, and start again.
 
 ---
 
@@ -252,7 +304,7 @@ draw> :quit
 
 Base URL: `http://localhost:8000/api/v1`
 
-All requests except token issuance require:
+Scripts and agents sign in with an account and send the token with every request. Tokens last 30 days, or until the password changes. Browsers use a cookie instead.
 ```
 Authorization: Bearer <token>
 ```
@@ -261,12 +313,12 @@ Authorization: Bearer <token>
 
 | Method | Path | Description |
 |--------|------|-------------|
-| `POST` | `/auth/token` | Issue a JWT for a `client_id` |
+| `POST` | `/auth/token` | Get a token for a `username` and `password` |
 
 ```bash
 curl -X POST http://localhost:8000/api/v1/auth/token \
   -H 'Content-Type: application/json' \
-  -d '{"client_id": "my-agent"}'
+  -d '{"username": "my-agent", "password": "..."}'
 ```
 
 ### Whiteboards
@@ -328,7 +380,7 @@ Server replays missed events, then streams live.
 **Server → client:**
 ```json
 { "type": "event",       "event": { "seq": 1, "type": "element.create", ... } }
-{ "type": "cursor.move", "client_id": "...", "x": 120.5, "y": 88.3 }
+{ "type": "cursor.move", "client_id": "...", "name": "...", "conn": "...", "x": 120.5, "y": 88.3 }
 { "type": "ping" }
 ```
 
@@ -421,7 +473,7 @@ Any HTTP client can draw programmatically using the same API:
 import requests
 
 BASE  = "http://localhost:8000/api/v1"
-TOKEN = requests.post(f"{BASE}/auth/token", json={"client_id": "my-agent"}).json()["token"]
+TOKEN = requests.post(f"{BASE}/auth/token", json={"username": "my-agent", "password": "..."}).json()["token"]
 HDR   = {"Authorization": f"Bearer {TOKEN}", "Content-Type": "application/json"}
 
 # 1. Create or load a board

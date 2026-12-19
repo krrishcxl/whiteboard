@@ -6,11 +6,12 @@ from typing import Any, Optional
 
 import aiosqlite
 from fastapi import APIRouter, Depends, Query
+from pydantic import ValidationError
 
 from ..auth import get_current_client
 from ..database import get_db
 from ..db_helpers import get_whiteboard
-from ..errors import bad_request, conflict, unprocessable
+from ..errors import bad_request, conflict, forbidden, unprocessable
 from ..locks import get_write_lock
 from ..models import (
     ElementOut,
@@ -22,8 +23,9 @@ from ..models import (
     EventsListOut,
     EventType,
     SnapshotOut,
+    WhiteboardUpdate,
 )
-from ..pubsub import pubsub
+from ..pubsub import ACCESS_CHANGED, pubsub
 
 router = APIRouter(prefix="/whiteboards", tags=["events"])
 
@@ -138,6 +140,23 @@ async def load_elements(
     return _apply_events(ev_dicts), max((r["seq"] for r in rows), default=0)
 
 
+def check_events(events: list[EventIn], wb: dict[str, Any], client_id: str) -> list[EventIn]:
+    """Return the events that can be stored, refusing any the client may not make."""
+    storable = [ev for ev in events if ev.type.value not in _EPHEMERAL]
+    if not storable:
+        raise unprocessable("No storable events. cursor.move must be sent over WebSocket.")
+    for ev in storable:
+        if ev.type == EventType.whiteboard_update:
+            if wb["owner_id"] != client_id:
+                raise forbidden("Only the owner can change the title or sharing of this whiteboard.")
+            try:
+                update = WhiteboardUpdate.model_validate(ev.payload)
+            except ValidationError:
+                raise unprocessable("Invalid whiteboard.update event.")
+            ev.payload = update.model_dump(mode="json", exclude_none=True, exclude={"slug"})
+    return storable
+
+
 async def append_events(
     wb_id: str, client_id: str, events: list[EventIn], db: aiosqlite.Connection
 ) -> list[EventAccepted]:
@@ -203,6 +222,8 @@ async def append_events(
 
     for msg in broadcast:
         await pubsub.publish(wb_id, {"type": "event", "event": msg})
+        if msg["type"] == EventType.whiteboard_update.value and "visibility" in msg["payload"]:
+            await pubsub.publish(wb_id, {"type": ACCESS_CHANGED})
 
     return accepted
 
@@ -308,8 +329,5 @@ async def post_events(
     wb = await get_whiteboard(id_or_slug, db, client_id)
     wb_id: str = wb["id"]
 
-    storable = [ev for ev in body.events if ev.type.value not in _EPHEMERAL]
-    if not storable:
-        raise unprocessable("No storable events. cursor.move must be sent over WebSocket.")
-
+    storable = check_events(body.events, wb, client_id)
     return EventsBatchOut(accepted=await append_events(wb_id, client_id, storable, db))

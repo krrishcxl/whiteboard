@@ -1,0 +1,7 @@
+.git
+.env
+.venv
+data
+backups
+whiteboard.db*
+**/__pycache__

@@ -557,6 +557,46 @@ button, .swatch { touch-action: manipulation; }  /* no double-tap zoom */
 .modal-in:focus { border-color: var(--accent); }
 .modal-err   { color: #e53935; font-size: 12px; margin-top: 10px; min-height: 16px; }
 
+/* ── Dialogs: sign in, account, share ─── */
+.dlg {
+  margin: auto;
+  width: 360px;
+  max-width: 94vw;
+  padding: 22px;
+  border: none;
+  border-radius: 12px;
+  background: var(--panel);
+  color: var(--text);
+  box-shadow: 0 12px 40px rgba(0,0,0,.2);
+}
+.dlg::backdrop { background: rgba(0,0,0,.45); }
+#login::backdrop { background: var(--bg); }
+.dlg h2    { font-size: 18px; margin-bottom: 14px; }
+.dlg label { display: block; margin-bottom: 12px; font-size: 12px; color: var(--text-muted); }
+.dlg .modal-in   { width: 100%; font-size: 14px; color: var(--text); background: var(--panel); }
+.dlg label .modal-in { display: block; margin-top: 4px; }
+.dlg .modal-sub:empty { display: none; }
+.dlg .modal-row[hidden] { display: none; }
+.dlg .modal-row .modal-in { width: auto; min-width: 0; }
+.dlg-row   { display: flex; justify-content: flex-end; gap: 8px; margin-top: 14px; }
+.form-err  { color: #c62828; font-size: 12px; margin: 6px 0 10px; }
+.form-ok   { color: #2e7d32; font-size: 12px; margin: 6px 0 10px; }
+.form-err:empty, .form-ok:empty { display: none; }
+.link-btn  { display: block; margin: 14px auto 0; border: none; background: none; color: var(--accent); font: inherit; cursor: pointer; }
+.link-btn[hidden] { display: none; }
+
+#btn-account {
+  width: 28px; height: 28px;
+  flex-shrink: 0;
+  border: none;
+  border-radius: 50%;
+  background: var(--accent);
+  color: #fff;
+  font: inherit;
+  font-weight: 700;
+  cursor: pointer;
+}
+
 /* ── Small screens: tools on top, chat as a bottom sheet ── */
 @media (max-width: 768px) {
   #app {
@@ -568,6 +608,9 @@ button, .swatch { touch-action: manipulation; }  /* no double-tap zoom */
       / minmax(0, 1fr);
   }
   .logo-text { display: none; }
+  #btn-new { display: none; }  /* Open shows the same window */
+  .hdr-r, #hdr { gap: 6px; }
+  .dlg .modal-in { font-size: 16px; }
   .board-title { max-width: 32vw; }
 
   #sb {

@@ -1,3 +1,4 @@
+import asyncio
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -5,21 +6,27 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
-from .config import AI_ENABLED
-from .database import init_db
+from .backup import run_daily
+from .config import AI_ENABLED, DATABASE_PATH
+from .database import init_db, only_server
 from .routers import auth as auth_router
 from .routers import events as ev_router
 from .routers import export as export_router
 from .routers import whiteboards as wb_router
 from .routers import ws as ws_router
+from .security import SecurityMiddleware
 
 _FRONTEND = Path(__file__).parent.parent / "frontend"
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    await init_db()
-    yield
+    Path(DATABASE_PATH).parent.mkdir(parents=True, exist_ok=True)
+    async with only_server():
+        await init_db()
+        backups = asyncio.create_task(run_daily())
+        yield
+        backups.cancel()
 
 
 app = FastAPI(
@@ -28,6 +35,9 @@ app = FastAPI(
     version="1.0.0",
     lifespan=lifespan,
 )
+
+
+app.add_middleware(SecurityMiddleware)
 
 
 @app.exception_handler(HTTPException)

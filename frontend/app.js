@@ -17,7 +17,8 @@ const CURSOR_COLORS = ['#e03131','#1971c2','#2f9e44','#f08c00','#9c36b5','#09926
 
 // ─── State ────────────────────────────────────────────────────────────────────
 const S = {
-  clientId: null, token: null,
+  userId: null, username: null, allowSignup: false,
+  sent: new Set(),   // ids of events made in this tab
   boardId: null, boardTitle: null, lastSeq: 0,
   elements: new Map(),
   cam: { x: 0, y: 0, scale: 1 },
@@ -43,32 +44,106 @@ const overCvs = $('cv-over'), overCtx = overCvs.getContext('2d')
 const cvArea  = $('cv')
 
 // ─── Auth / API ───────────────────────────────────────────────────────────────
+// The session is a cookie that scripts cannot read; the server tells us who we are
 async function initAuth() {
-  let cid = localStorage.getItem('wb_cid')
-  if (!cid) {
-    cid = 'user-' + Math.random().toString(36).slice(2, 10)
-    localStorage.setItem('wb_cid', cid)
-  }
-  S.clientId = cid
-  // Always get a fresh token — avoids stale tokens when SECRET_KEY changes
-  localStorage.removeItem('wb_tok')
-  await refreshToken()
+  const me = await apiFetch('GET', '/auth/me')
+  S.allowSignup = me.allow_signup
+  if (me.user) setUser(me.user)
+  else await requireLogin()
 }
 
-async function refreshToken() {
-  S.token = (await apiFetch('POST', '/auth/token', { client_id: S.clientId })).token
+function setUser(user) {
+  if (S.userId && S.userId !== user.id) { location.reload(); return }   // someone else signed in
+  S.userId = user.id; S.username = user.username
+  $('btn-account').hidden = false
+  $('btn-account').textContent = user.username[0].toUpperCase()
+  $('btn-account').title = 'Signed in as ' + user.username
 }
 
-async function apiFetch(method, path, body, { signal, retried } = {}) {
-  const headers = { 'Content-Type': 'application/json' }
-  if (S.token) headers['Authorization'] = 'Bearer ' + S.token
+// Shows the sign-in form and resolves once someone has signed in
+let loginPending = null
+function requireLogin() {
+  loginPending ??= new Promise(done => {
+    showLoginMode(false)
+    $('login').showModal()
+    $('login-form').onsubmit = async e => {
+      e.preventDefault()
+      const signup = $('login').dataset.mode === 'signup'
+      $('login-err').textContent = ''
+      $('login-submit').disabled = true
+      try {
+        const user = await apiFetch('POST', signup ? '/auth/signup' : '/auth/login', {
+          username: $('login-user').value, password: $('login-pass').value,
+        })
+        $('login-form').reset()
+        loginPending = null
+        $('login').close()
+        setUser(user)
+        done()
+      } catch (err) {
+        $('login-err').textContent = err.status ? err.message : 'Could not reach the server. Try again.'
+      } finally {
+        $('login-submit').disabled = false
+      }
+    }
+  })
+  return loginPending
+}
+
+function showLoginMode(signup) {
+  $('login').dataset.mode = signup ? 'signup' : 'login'
+  $('login-title').textContent  = signup ? 'Create an account' : 'Sign in'
+  $('login-submit').textContent = signup ? 'Create account' : 'Sign in'
+  $('login-hint').textContent   = signup ? 'Use a password of at least 10 characters.' : ''
+  $('login-pass').autocomplete  = signup ? 'new-password' : 'current-password'
+  $('login-switch').textContent = signup ? 'I already have an account' : 'Create an account'
+  $('login-switch').hidden = !S.allowSignup
+  $('login-err').textContent = ''
+}
+
+function initAccount() {
+  // Browsers let a second Esc close any dialog, so open it again until someone has signed in
+  $('login').addEventListener('cancel', e => e.preventDefault())
+  $('login').addEventListener('close', () => { if (loginPending) $('login').showModal() })
+  $('login-switch').addEventListener('click', () => showLoginMode($('login').dataset.mode !== 'signup'))
+
+  $('btn-account').addEventListener('click', () => {
+    $('account-name').textContent = S.username
+    $('account-msg').textContent = ''
+    $('account-form').reset()
+    $('account').showModal()
+  })
+  $('account-form').addEventListener('submit', async e => {
+    e.preventDefault()
+    const msg = $('account-msg')
+    try {
+      await apiFetch('POST', '/auth/password', {
+        current_password: $('account-old').value, new_password: $('account-new').value,
+      })
+      $('account-form').reset()
+      msg.className = 'form-ok'; msg.textContent = 'Password changed. Other devices have been signed out.'
+    } catch (err) { msg.className = 'form-err'; msg.textContent = err.message }
+  })
+  $('account-signout').addEventListener('click', async () => {
+    const msg = $('account-msg')
+    try {
+      await apiFetch('POST', '/auth/logout')
+      location.href = '/'
+    } catch (err) { msg.className = 'form-err'; msg.textContent = 'Could not sign out: ' + err.message }
+  })
+  for (const b of document.querySelectorAll('dialog [data-close]'))
+    b.addEventListener('click', () => b.closest('dialog').close())
+}
+
+async function apiFetch(method, path, body, { timeout } = {}) {
   const res = await fetch(API + path, {
-    method, headers, signal,
+    method, headers: { 'Content-Type': 'application/json' },
+    signal: timeout ? AbortSignal.timeout(timeout) : undefined,
     body: body ? JSON.stringify(body) : undefined,
   })
-  if (res.status === 401 && !retried && path !== '/auth/token') {
-    await refreshToken()   // the server's signing key has changed
-    return apiFetch(method, path, body, { signal, retried: true })
+  if (res.status === 401 && !path.startsWith('/auth/')) {
+    await requireLogin()   // the session has ended; carry on once signed in again
+    return apiFetch(method, path, body, { timeout })
   }
   if (!res.ok) {
     const e = await res.json().catch(() => ({}))
@@ -90,6 +165,7 @@ function postEvents(evs) {
   const boardId = S.boardId, batches = []
   for (let i = 0; i < evs.length; i += 500) {
     const events = evs.slice(i, i + 500).map(ev => ({ id: newId('evt_'), ...ev }))
+    for (const ev of events) S.sent.add(ev.id)
     batches.push(new Promise(done => saves.queue.push({ boardId, events, done })))
   }
   // While waiting to retry, let the timer decide when to try again
@@ -105,7 +181,7 @@ async function sendSaves() {
   while (saves.queue.length) {
     const { boardId, events, done } = saves.queue[0]
     try {
-      await apiFetch('POST', `/whiteboards/${boardId}/events`, { events }, { signal: AbortSignal.timeout(20000) })
+      await apiFetch('POST', `/whiteboards/${boardId}/events`, { events }, { timeout: 20000 })
     } catch (e) {
       console.error('save failed', e)
       const refused = e.status >= 400 && e.status < 500 && ![401, 408, 429].includes(e.status)
@@ -168,25 +244,23 @@ function connectWS(boardId) {
   if (S.ws) { try { S.ws.close() } catch(_){} S.ws = null }
   setDot('connecting')
 
-  const ws = new WebSocket(`${WS_ORIGIN}${API}/whiteboards/${boardId}/ws?token=${S.token}`)
+  const ws = new WebSocket(`${WS_ORIGIN}${API}/whiteboards/${boardId}/ws`)
   S.ws = ws
-  let opened = false
 
   ws.onopen = () => {
-    opened = true
     if (saves.timer) sendSaves()   // the server is back
     ws.send(JSON.stringify({ type: 'subscribe', since_seq: S.lastSeq }))
     setDot('online')
     S.wsReady = true
   }
-  ws.onclose = () => {
+  ws.onclose = async e => {
     if (S.ws !== ws) return   // already replaced by a newer connection
     S.wsReady = false
     setDot('offline')
-    setTimeout(async () => {
-      if (!opened) await refreshToken().catch(() => {})   // it may have refused our token
-      if (S.ws === ws) connectWS(boardId)
-    }, 3000)
+    if (e.code === 4004) { leaveBoard('This board was deleted or is no longer shared with you.'); return }
+    if (e.code === 4001) await requireLogin()
+    else await new Promise(r => setTimeout(r, 3000))
+    if (S.ws === ws) connectWS(boardId)
   }
   ws.onerror = () => setDot('offline')
   ws.onmessage = e => {
@@ -195,14 +269,16 @@ function connectWS(boardId) {
       ws.send(JSON.stringify({ type: 'pong' }))
     } else if (msg.type === 'event') {
       const ev = msg.event
-      // skip events we authored (already applied optimistically)
-      if (ev.client_id !== S.clientId) {
+      // skip events from this tab (already applied); our other tabs and devices still count
+      if (!S.sent.has(ev.id)) {
         applyEvent(ev)
         renderAll()
       }
       S.lastSeq = Math.max(S.lastSeq, ev.seq)
-    } else if (msg.type === 'cursor.move' && msg.client_id !== S.clientId) {
-      showRemoteCursor(msg.client_id, msg.x, msg.y)
+    } else if (msg.type === 'cursor.move') {
+      showRemoteCursor(msg.conn, msg.name, msg.x, msg.y)
+    } else if (msg.type === 'error') {
+      console.error('server refused a message', msg.error)
     }
   }
 }
@@ -826,7 +902,7 @@ function getCursorColor(cid) {
   return S.cursorColors.get(cid)
 }
 
-function showRemoteCursor(cid, wx, wy) {
+function showRemoteCursor(cid, label, wx, wy) {
   const layer = $('cursors')
   let el = layer.querySelector(`[data-cid="${CSS.escape(cid)}"]`)
   if (!el) {
@@ -839,7 +915,7 @@ function showRemoteCursor(cid, wx, wy) {
     const name = document.createElement('div')
     name.className = 'rcursor-name'
     name.style.background = getCursorColor(cid)
-    name.textContent = cid.length > 14 ? cid.slice(0, 14) + '…' : cid
+    name.textContent = label.length > 14 ? label.slice(0, 14) + '…' : label
     el.appendChild(dot); el.appendChild(name)
     layer.appendChild(el)
   }
@@ -1179,17 +1255,67 @@ async function loadBoard(idOrSlug) {
     chat.log = readChat(wb.id); renderChat()
     location.hash = wb.slug
     $('board-title').textContent = wb.title
+    S.visibility = wb.visibility
+    $('btn-share').hidden = wb.owner_id !== S.userId
     connectWS(wb.id)
     closeModal()
   } catch (e) {
+    openModal()
     setModalErr('Could not open: ' + e.message)
   }
+}
+
+function leaveBoard(reason) {
+  if (S.ws) { S.ws = null }
+  S.boardId = S.boardTitle = null
+  S.elements.clear(); S.undoStack = []; S.redoStack = []; S.selected.clear()
+  renderAll(); clearOver()
+  history.replaceState(null, '', location.pathname)
+  $('board-title').textContent = '—'
+  $('btn-share').hidden = true
+  openModal(); setModalErr(reason)
+}
+
+// ─── Sharing ──────────────────────────────────────────────────────────────────
+const SHARE_HINTS = {
+  'private':     'Only you can open this board.',
+  'link-shared': 'Anyone with an account and the link can view and edit.',
+  'public':      'Everyone with an account can find, view and edit this board.',
+}
+
+function showShare() {
+  $('share-select').value = S.visibility
+  $('share-hint').textContent = SHARE_HINTS[S.visibility]
+  $('share-link').value = location.href
+  $('share-row').hidden = S.visibility === 'private'
+}
+
+function initShare() {
+  $('btn-share').addEventListener('click', () => {
+    $('share-err').textContent = ''; $('share-copy').textContent = 'Copy link'
+    showShare(); $('share').showModal()
+  })
+  $('share-select').addEventListener('change', async () => {
+    const select = $('share-select')
+    $('share-err').textContent = ''
+    select.disabled = true
+    try { S.visibility = (await apiFetch('PATCH', `/whiteboards/${S.boardId}`, { visibility: select.value })).visibility }
+    catch (e) { $('share-err').textContent = 'Not changed: ' + e.message }
+    select.disabled = false
+    showShare()
+  })
+  $('share-copy').addEventListener('click', async () => {
+    $('share-link').select()
+    try { await navigator.clipboard.writeText($('share-link').value) }
+    catch { document.execCommand('copy') }   // plain-http pages have no clipboard API
+    $('share-copy').textContent = 'Copied'
+  })
 }
 
 async function createBoard() {
   setModalErr('')
   try {
-    const wb = await apiFetch('POST', '/whiteboards', { title: 'Untitled Board', visibility: 'link-shared' })
+    const wb = await apiFetch('POST', '/whiteboards', { title: 'Untitled Board', visibility: 'private' })
     await loadBoard(wb.id)
   } catch (e) {
     setModalErr('Could not create: ' + e.message)
@@ -1282,7 +1408,7 @@ async function exportImage() {
 document.addEventListener('keydown', e => {
   const inCheckbox = e.target.type === 'checkbox' && (e.ctrlKey || e.metaKey)   // undo still works there
   if ((e.target.tagName === 'INPUT' && !inCheckbox) || e.target.tagName === 'TEXTAREA') return
-  if (e.target.closest?.('#chat')) return   // let the chat's own controls use the keyboard
+  if (e.target.closest?.('#chat, dialog')) return   // let these use the keyboard themselves
   if (e.key === ' ')        { e.preventDefault(); S.spaceDown = true; overCvs.style.cursor = 'grab'; return }
   if ((e.key === 'Delete' || e.key === 'Backspace') && S.tool === 'select' && S.selected.size) {
     e.preventDefault()
@@ -1436,13 +1562,15 @@ async function init() {
   $('modal-open').addEventListener('click', () => { const v = $('modal-input').value.trim(); if (v) loadBoard(v) })
   $('modal-input').addEventListener('keydown', e => { if (e.key === 'Enter') { const v = $('modal-input').value.trim(); if (v) loadBoard(v) } })
 
-  // Auth
+  // Account
+  initShare()
+  initAccount()
   await initAuth()
 
   // Load board from URL hash
   const hash = location.hash.slice(1)
   if (hash) {
-    try { await loadBoard(hash) } catch { openModal() }
+    await loadBoard(hash)
   } else {
     openModal()
   }

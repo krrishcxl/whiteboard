@@ -116,7 +116,7 @@ All requests require a bearer token:
 Authorization: Bearer <token>
 ```
 
-Token encodes `client_id` (used as author on events). Anonymous tokens are issued for public boards.
+Tokens are issued for an account (`POST /auth/token` with `username` and `password`) and expire after 30 days. `client_id` on events is the account's id. There is no anonymous access.
 
 ---
 

@@ -25,6 +25,7 @@ from __future__ import annotations
 import argparse
 import builtins
 import colorsys
+import getpass
 import json
 import math
 import os
@@ -44,7 +45,7 @@ import requests
 # ─── Config ──────────────────────────────────────────────────────────────────
 _DEFAULT_SERVER = os.getenv("WB_URL", "http://localhost:8000")
 _DEFAULT_MODEL  = os.getenv("WB_MODEL", "gpt-4o")
-_CLIENT_ID      = os.getenv("WB_CLIENT_ID", "draw-cli")
+_user_id: str = ""  # set after signing in
 
 _SERVER: str = _DEFAULT_SERVER
 _API:    str = _DEFAULT_SERVER + "/api/v1"
@@ -237,9 +238,16 @@ listed there to target deletes, updates, and moves.
 """
 
 # ─── Whiteboard HTTP helpers ──────────────────────────────────────────────────
-def _get_token(client_id: str) -> str:
-    r = requests.post(f"{_API}/auth/token", json={"client_id": client_id}, timeout=10)
+def _sign_in() -> str:
+    """Return a token for the account in WB_USERNAME / WB_PASSWORD, asking for what is missing."""
+    global _user_id
+    username = os.getenv("WB_USERNAME") or input("Whiteboard username: ")
+    password = os.getenv("WB_PASSWORD") or getpass.getpass("Whiteboard password: ")
+    r = requests.post(f"{_API}/auth/token", json={"username": username, "password": password}, timeout=10)
+    if r.status_code in (401, 429):
+        raise RuntimeError(r.json()["error"]["message"])
     r.raise_for_status()
+    _user_id = r.json()["client_id"]
     return r.json()["token"]
 
 
@@ -251,7 +259,7 @@ def _resolve_board(board: Optional[str], token: str) -> dict:
         return r.json()
     r = requests.post(
         f"{_API}/whiteboards", headers=h,
-        json={"title": "AI Drawing", "visibility": "link-shared"}, timeout=10,
+        json={"title": "AI Drawing", "visibility": "private"}, timeout=10,
     )
     r.raise_for_status()
     wb = r.json()
@@ -450,7 +458,7 @@ def draw(
         r = requests.get(
             f"{_API}/whiteboards/{board_id}/events",
             headers={"Authorization": f"Bearer {token}"},
-            params={"since_seq": before_seq, "client_id": _CLIENT_ID, "types": "element.create", "limit": 500},
+            params={"since_seq": before_seq, "client_id": _user_id, "types": "element.create", "limit": 500},
             timeout=10,
         )
         if r.ok:
@@ -516,7 +524,7 @@ def main() -> None:
 
     # Connect to whiteboard server
     try:
-        token = _get_token(_CLIENT_ID)
+        token = _sign_in()
         wb    = _resolve_board(args.board, token)
     except requests.exceptions.ConnectionError:
         print(f"Error: cannot connect to whiteboard server at {_SERVER}", file=sys.stderr)

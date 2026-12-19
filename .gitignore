@@ -2,6 +2,7 @@
 .env
 whiteboard.db*
 data/
+backups/
 .DS_Store
 __pycache__
 

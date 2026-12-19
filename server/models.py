@@ -143,10 +143,26 @@ class DrawOut(BaseModel):
 
 # ---------- Auth ----------
 
-class TokenRequest(BaseModel):
-    client_id: str
+class Credentials(BaseModel):
+    username: Annotated[str, Field(max_length=100)]
+    password: Annotated[str, Field(max_length=1000)]
+
+
+class PasswordChange(BaseModel):
+    current_password: Annotated[str, Field(max_length=1000)]
+    new_password: Annotated[str, Field(max_length=1000)]
+
+
+class UserOut(BaseModel):
+    id: str
+    username: str
+
+
+class SessionOut(BaseModel):
+    user: Optional[UserOut]
+    allow_signup: bool
 
 
 class TokenOut(BaseModel):
     token: str
-    client_id: str
+    client_id: str  # the user's id, recorded on the events they create

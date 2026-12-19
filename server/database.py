@@ -1,7 +1,15 @@
+import asyncio
+from contextlib import asynccontextmanager
 from pathlib import Path
 
 import aiosqlite
+
 from .config import DATABASE_PATH
+
+try:
+    import fcntl
+except ImportError:  # Windows
+    fcntl = None
 
 _SCHEMA = """
 PRAGMA journal_mode=WAL;
@@ -17,6 +25,14 @@ CREATE TABLE IF NOT EXISTS whiteboards (
     visibility  TEXT NOT NULL DEFAULT 'private',
     metadata    TEXT NOT NULL DEFAULT '{}',
     deleted_at  TEXT
+);
+
+CREATE TABLE IF NOT EXISTS users (
+    id             TEXT PRIMARY KEY,
+    username       TEXT UNIQUE NOT NULL,
+    password_hash  TEXT NOT NULL,
+    token_version  INTEGER NOT NULL DEFAULT 0,
+    created_at     TEXT NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS events (
@@ -40,6 +56,30 @@ async def init_db() -> None:
     async with aiosqlite.connect(DATABASE_PATH) as db:
         await db.executescript(_SCHEMA)
         await db.commit()
+
+
+@asynccontextmanager
+async def only_server():
+    """Make sure one server process uses this database.
+
+    Live updates and write ordering are kept in memory, so a second process would
+    silently lose updates. Waits a little, to let a restarting server finish.
+    """
+    if fcntl is None:
+        yield
+        return
+    with open(f"{DATABASE_PATH}.lock", "w") as lock:
+        for attempt in range(100):
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                await asyncio.sleep(0.1)
+        else:
+            raise RuntimeError(
+                f"Another server is already using {DATABASE_PATH}. Run one process only (no --workers)."
+            )
+        yield
 
 
 async def get_db():

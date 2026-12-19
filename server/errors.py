@@ -5,6 +5,14 @@ def _err(status: int, code: str, message: str) -> HTTPException:
     return HTTPException(status_code=status, detail={"code": code, "message": message, "details": {}})
 
 
+def unauthorized(message: str) -> HTTPException:
+    return _err(401, "UNAUTHORIZED", message)
+
+
+def too_many_requests(message: str) -> HTTPException:
+    return _err(429, "RATE_LIMITED", message)
+
+
 def not_found(resource: str = "Resource") -> HTTPException:
     return _err(404, "NOT_FOUND", f"{resource} not found.")
 

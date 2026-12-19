@@ -18,8 +18,10 @@
     <div class="hdr-r">
       <button class="btn" id="btn-new">New</button>
       <button class="btn" id="btn-open">Open</button>
+      <button class="btn" id="btn-share" hidden>Share</button>
       <button class="btn" id="btn-export" title="Download the whole board as a PNG image" disabled>Export</button>
       <button class="btn" id="btn-chat" aria-controls="chat" aria-expanded="false" hidden>Chat</button>
+      <button id="btn-account" aria-label="Account" hidden></button>
       <div id="conn-dot" class="conn-dot" title="Disconnected"></div>
     </div>
   </header>
@@ -182,6 +184,51 @@
     </div>
   </div>
 </div>
+
+<dialog id="login" class="dlg" aria-labelledby="login-title">
+  <form id="login-form">
+    <h2 id="login-title">Sign in</h2>
+    <label>Username <input id="login-user" class="modal-in" autocomplete="username" autocapitalize="none" spellcheck="false" required></label>
+    <label>Password <input id="login-pass" class="modal-in" type="password" autocomplete="current-password" required></label>
+    <p id="login-hint" class="modal-sub"></p>
+    <p id="login-err" class="form-err" role="alert"></p>
+    <button type="submit" class="btn btn-primary btn-block" id="login-submit">Sign in</button>
+    <button type="button" class="link-btn" id="login-switch" hidden></button>
+  </form>
+</dialog>
+
+<dialog id="account" class="dlg" aria-labelledby="account-title">
+  <form id="account-form">
+    <h2 id="account-title">Account</h2>
+    <p class="modal-sub">Signed in as <b id="account-name"></b></p>
+    <label>Current password <input id="account-old" class="modal-in" type="password" autocomplete="current-password" required></label>
+    <label>New password <input id="account-new" class="modal-in" type="password" autocomplete="new-password" minlength="10" required></label>
+    <p id="account-msg" role="status"></p>
+    <button type="submit" class="btn btn-block">Change password</button>
+    <div class="dlg-row">
+      <button type="button" class="btn" id="account-signout">Sign out</button>
+      <button type="button" class="btn btn-primary" data-close>Close</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="share" class="dlg" aria-labelledby="share-title">
+  <h2 id="share-title">Share this board</h2>
+  <label>Who has access
+    <select id="share-select" class="modal-in">
+      <option value="private">Private</option>
+      <option value="link-shared">Anyone with the link</option>
+      <option value="public">Listed for everyone</option>
+    </select>
+  </label>
+  <p id="share-hint" class="modal-sub"></p>
+  <div id="share-row" class="modal-row">
+    <input id="share-link" class="modal-in" readonly aria-label="Link to this board">
+    <button type="button" class="btn" id="share-copy">Copy link</button>
+  </div>
+  <p id="share-err" class="form-err" role="alert"></p>
+  <div class="dlg-row"><button type="button" class="btn btn-primary" data-close>Done</button></div>
+</dialog>
 
 <script src="/static/app.js?v=2"></script>
 </body>
