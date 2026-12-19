@@ -73,6 +73,8 @@ Copy `.env.example` to `.env`:
 SECRET_KEY=          # a long random value, see .env.example
 DATABASE_PATH=data/whiteboard.db
 
+AI_ENABLED=false     # true turns on the chat panel
+
 # AI drawing CLI — set whichever provider(s) you want to use
 OPENAI_API_KEY=
 ANTHROPIC_API_KEY=
@@ -87,6 +89,7 @@ ANTHROPIC_API_KEY=
 |---------------------|-------------------------|----------------------------------------------|
 | `SECRET_KEY`        | random, per run         | JWT signing key. Set it so tokens survive a restart |
 | `DATABASE_PATH`     | `whiteboard.db`         | SQLite file path; `.env.example` uses `data/`  |
+| `AI_ENABLED`        | `false`                 | Turns on the chat panel and its `/draw` endpoint |
 | `OPENAI_API_KEY`    | —                       | Required when using OpenAI models            |
 | `ANTHROPIC_API_KEY` | —                       | Required when using Anthropic models         |
 | `WB_MODEL`          | `gpt-4o`                | Default model for the CLI                    |
@@ -164,6 +167,8 @@ Undo and redo are infinite and track three action types:
 All undo/redo operations are synced to the server so other connected clients see the changes immediately.
 
 ### Chat
+
+Off by default. Set `AI_ENABLED=true` in `.env` and restart the server to turn it on.
 
 Chat with the AI artist in the panel on the right. Describe a drawing, then refine it: "make it bigger", "now add a tree", "what's on this board?". **Enter** sends, `Shift+Enter` adds a line, and one undo reverts everything a reply changed.
 
@@ -281,7 +286,7 @@ curl -X POST http://localhost:8000/api/v1/auth/token \
 | `GET`  | `/whiteboards/:id/snapshot` | Current canvas state (all elements)  |
 | `GET`  | `/whiteboards/:id/events`   | Event log with filtering             |
 | `POST` | `/whiteboards/:id/events`   | Append events (draw / modify canvas) |
-| `POST` | `/whiteboards/:id/draw`     | Draw from a chat `prompt` using AI   |
+| `POST` | `/whiteboards/:id/draw`     | Draw from a chat `prompt` using AI (only with `AI_ENABLED=true`) |
 | `GET`  | `/whiteboards/:id/export`   | Whole board as a PNG or SVG image    |
 
 **Event log query params:**

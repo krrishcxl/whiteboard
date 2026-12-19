@@ -6,7 +6,7 @@
   <title>Whiteboard AI</title>
   <link rel="stylesheet" href="/static/style.css?v=2">
 </head>
-<body>
+<body data-chat="off">
 <div id="app">
 
   <header id="hdr">
@@ -19,7 +19,7 @@
       <button class="btn" id="btn-new">New</button>
       <button class="btn" id="btn-open">Open</button>
       <button class="btn" id="btn-export" title="Download the whole board as a PNG image" disabled>Export</button>
-      <button class="btn" id="btn-chat" aria-controls="chat" aria-expanded="false">Chat</button>
+      <button class="btn" id="btn-chat" aria-controls="chat" aria-expanded="false" hidden>Chat</button>
       <div id="conn-dot" class="conn-dot" title="Disconnected"></div>
     </div>
   </header>

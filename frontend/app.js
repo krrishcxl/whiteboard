@@ -945,6 +945,7 @@ async function commitChanges(changes, from, to) {
 
 // ─── Chat ─────────────────────────────────────────────────────────────────────
 // Conversations are kept per board in this browser: [{ role, text, ids?, failed? }]
+const CHAT_ON = document.body.dataset.chat === 'on'   // set by the server from AI_ENABLED
 const CHAT_IDEAS = ['Draw a red house with a blue door', 'Sketch a simple login flowchart', 'What is on this board?']
 const CHAT_KEEP = 100, CHAT_HISTORY = 20
 const smallScreen = matchMedia('(max-width: 768px)')
@@ -984,6 +985,7 @@ function makeBtn(text, onClick) {
 }
 
 function renderChat() {
+  if (!CHAT_ON) return
   const box = $('chat-log'), pending = chat.busyBoard === S.boardId && !!S.boardId
   box.replaceChildren()
 
@@ -1122,6 +1124,8 @@ function onDrag(el, begin, onMove) {
 }
 
 function initChat() {
+  if (!CHAT_ON) return
+  $('btn-chat').hidden = false
   const panel = $('chat'), input = $('chat-in')
   const savedW = +localStorage.getItem('wb_chat_w')
   if (savedW) panel.style.setProperty('--chat-w', savedW + 'px')

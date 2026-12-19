@@ -14,5 +14,7 @@ if SECRET_KEY in ("", "change-me-to-a-random-secret", "dev-secret-change-in-prod
     print("WARNING: SECRET_KEY is not set in .env. Using a temporary one until the next restart.")
 ALGORITHM: str = "HS256"
 DATABASE_PATH: str = os.getenv("DATABASE_PATH", "whiteboard.db")
+# Turns on the chat panel and the endpoint behind it, which spends AI credit
+AI_ENABLED: bool = os.getenv("AI_ENABLED", "").strip().lower() in ("1", "true", "yes", "on")
 AI_MODEL: str = os.getenv("WB_MODEL", "gpt-4o")
 MAX_EVENTS_PER_BATCH: int = 500

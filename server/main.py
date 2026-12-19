@@ -2,12 +2,12 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
+from .config import AI_ENABLED
 from .database import init_db
 from .routers import auth as auth_router
-from .routers import draw as draw_router
 from .routers import events as ev_router
 from .routers import export as export_router
 from .routers import whiteboards as wb_router
@@ -44,7 +44,10 @@ _PREFIX = "/api/v1"
 app.include_router(auth_router.router, prefix=_PREFIX)
 app.include_router(wb_router.router, prefix=_PREFIX)
 app.include_router(ev_router.router, prefix=_PREFIX)
-app.include_router(draw_router.router, prefix=_PREFIX)
+if AI_ENABLED:
+    from .routers import draw as draw_router
+
+    app.include_router(draw_router.router, prefix=_PREFIX)
 app.include_router(export_router.router, prefix=_PREFIX)
 app.include_router(ws_router.router, prefix=_PREFIX)
 
@@ -70,5 +73,8 @@ async def health() -> dict:
 
 
 @app.get("/", include_in_schema=False)
-async def serve_ui() -> FileResponse:
-    return FileResponse(_FRONTEND / "index.html", headers=_REVALIDATE)
+async def serve_ui() -> HTMLResponse:
+    html = (_FRONTEND / "index.html").read_text(encoding="utf-8")
+    if AI_ENABLED:
+        html = html.replace('<body data-chat="off">', '<body data-chat="on">', 1)
+    return HTMLResponse(html, headers=_REVALIDATE)
