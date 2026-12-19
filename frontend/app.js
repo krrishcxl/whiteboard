@@ -5,12 +5,24 @@ const API = '/api/v1'
 const WS_PROTO = location.protocol === 'https:' ? 'wss:' : 'ws:'
 const WS_ORIGIN = `${WS_PROTO}//${location.host}`
 
-const PALETTE_COLORS = [
-  '#1e1e1e','#e03131','#2f9e44','#1971c2','#f08c00',
-  '#9c36b5','#099268','#c2255c','#868e96','#ffffff',
-]
+const PALETTE_COLORS = {
+  '#1e1e1e': 'Black', '#868e96': 'Grey',   '#e03131': 'Red',    '#f08c00': 'Orange', '#2f9e44': 'Green', '#099268': 'Teal',
+  '#0c8599': 'Cyan',  '#1971c2': 'Blue',   '#9c36b5': 'Purple', '#c2255c': 'Pink',   '#ffffff': 'White',
+}
+const FILL_COLORS = {
+  'transparent': 'No fill', '#ffffff': 'White', '#e9ecef': 'Grey', '#ffc9c9': 'Red',    '#ffd8a8': 'Orange', '#ffd43b': 'Yellow',
+  '#b2f2bb': 'Green',       '#96f2d7': 'Teal',  '#a5d8ff': 'Blue', '#d0bfff': 'Purple', '#fcc2d7': 'Pink',
+}
+// Which style controls each tool uses
+const TOOL_PROPS = {
+  select: [], pan: [], pen: ['color', 'strokeWidth', 'opacity'], marker: ['color', 'markerWidth'], eraser: ['eraserWidth'],
+  rect: ['color', 'fill', 'strokeWidth', 'opacity'], ellipse: ['color', 'fill', 'strokeWidth', 'opacity'],
+  line: ['color', 'strokeWidth', 'opacity'], arrow: ['color', 'strokeWidth', 'opacity'], text: ['color', 'textSize', 'opacity'],
+}
+const SIZE_RANGE = { strokeWidth: [1, 40], markerWidth: [4, 80], eraserWidth: [10, 120], textSize: [8, 160] }
+const SHAPES = ['rect', 'ellipse', 'line', 'arrow']
 const TOOL_KEYS = {
-  s:'select', h:'pan', p:'pen', m:'marker', e:'eraser',
+  v:'select', s:'select', h:'pan', p:'pen', m:'marker', e:'eraser',
   r:'rect', o:'ellipse', l:'line', a:'arrow', t:'text',
 }
 const CURSOR_COLORS = ['#e03131','#1971c2','#2f9e44','#f08c00','#9c36b5','#099268']
@@ -23,7 +35,9 @@ const S = {
   boardId: null, boardTitle: null, slug: null, owned: false, lastSeq: 0,
   elements: new Map(),
   cam: { x: 0, y: 0, scale: 1 },
-  tool: 'pen', color: '#1e1e1e', strokeWidth: 3, opacity: 1.0, fill: 'transparent',
+  tool: 'pen', color: '#1e1e1e', strokeWidth: 3, markerWidth: 18, eraserWidth: 24, textSize: 20,
+  opacity: 1.0, fill: 'transparent',
+  lock: false,       // keep a shape or text tool on after using it
   drawing: false, panning: false, panStart: null,
   pts: [], shapeStart: null, currentId: null,
   ws: null, wsReady: false,
@@ -34,7 +48,11 @@ const S = {
   // select tool
   selected: new Set(),
   textTap: false,
-  selectDrag: null,  // { lastWx, lastWy, totalDx, totalDy }
+  selectDrag: null,  // moving: { ids, lastWx, lastWy, totalDx, totalDy, moving, narrow }
+  resize: null,      // { handle, box, from, orig: element_id → state }
+  marquee: null,     // { from, to, base }
+  erase: null,       // { last, pieces: element_id → what is left of it }
+  editing: null,     // element_id of the text being edited
 }
 
 // ─── DOM ──────────────────────────────────────────────────────────────────────
@@ -279,8 +297,10 @@ function snapshotEl(eid) {
 }
 
 function pushAction(action) {
+  finishEdit()
   S.undoStack.push(action)
   S.redoStack = []          // new action invalidates redo history
+  syncUI()
 }
 
 function applyMoveLocally(element_ids, dx, dy) {
@@ -360,7 +380,7 @@ function applyEvent(ev) {
     S.elements.set(eid, {
       element_id: eid, type: p.type || 'stroke',
       created_at: ts, updated_at: ts,
-      deleted: false, z_index: p.z_index ?? S.elements.size,
+      deleted: false, z_index: p.z_index ?? topZ(),
       data: { ...p.data }, seq,
     })
   } else if (t === 'element.update') {
@@ -407,9 +427,14 @@ function addLocal(eid, type, z_index, data) {
 }
 
 // ─── Rendering ────────────────────────────────────────────────────────────────
+// Canvases have one pixel per screen pixel; everything is drawn in CSS pixels
+let dpr = 1
+const viewSize = () => [cvArea.offsetWidth, cvArea.offsetHeight]
+
 function clearCtx(ctx, cvs) {
   ctx.setTransform(1, 0, 0, 1, 0, 0)
   ctx.clearRect(0, 0, cvs.width, cvs.height)
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
 }
 
 function applyCam(ctx) {
@@ -417,53 +442,67 @@ function applyCam(ctx) {
   ctx.scale(S.cam.scale, S.cam.scale)
 }
 
+// Dots go on forever, spreading out as you zoom so they never crowd or thin out
 function renderBg() {
   clearCtx(bgCtx, bgCvs)
+  const [w, h] = viewSize()
   bgCtx.fillStyle = '#ffffff'
-  bgCtx.fillRect(0, 0, bgCvs.width, bgCvs.height)
+  bgCtx.fillRect(0, 0, w, h)
+  let gs = 24 * S.cam.scale
+  while (gs < 18) gs *= 2
+  while (gs > 72) gs /= 2
+  bgCtx.fillStyle = '#d4d6dc'
+  for (let x = ((S.cam.x % gs) + gs) % gs; x < w; x += gs)
+    for (let y = ((S.cam.y % gs) + gs) % gs; y < h; y += gs) bgCtx.fillRect(x - 0.75, y - 0.75, 1.5, 1.5)
+}
 
-  if (S.cam.scale > 0.2) {
-    const gs = 24 * S.cam.scale
-    const ox = ((S.cam.x % gs) + gs) % gs
-    const oy = ((S.cam.y % gs) + gs) % gs
-    const r  = Math.min(1.4, 0.75 * S.cam.scale)
-    bgCtx.fillStyle = '#d0d0d0'
-    for (let x = ox - gs; x < bgCvs.width + gs; x += gs)
-      for (let y = oy - gs; y < bgCvs.height + gs; y += gs) {
-        bgCtx.beginPath()
-        bgCtx.arc(x, y, r, 0, Math.PI * 2)
-        bgCtx.fill()
-      }
-  }
+const liveEls = () => [...S.elements.values()].filter(el => !el.deleted)
+const topZ = () => [...S.elements.values()].reduce((z, el) => Math.max(z, el.z_index + 1), 0)
+const inView = (b, pad = 0) => {
+  const [w, h] = viewSize(), { x, y, scale } = S.cam
+  return (b.x - pad) * scale + x < w && (b.x + b.w + pad) * scale + x > 0
+      && (b.y - pad) * scale + y < h && (b.y + b.h + pad) * scale + y > 0
 }
 
 function renderAll() {
   clearCtx(mainCtx, mainCvs)
   mainCtx.save()
   applyCam(mainCtx)
-  const sorted = [...S.elements.values()]
-    .filter(el => !el.deleted)
-    .sort((a, b) => a.z_index - b.z_index)
-  for (const el of sorted) renderEl(mainCtx, el)
+  const els = liveEls().sort((a, b) => a.z_index - b.z_index)
+  let shown = 0, drawable = 0
+  for (const el of els) {
+    const b = elBounds(el)
+    if (!b) continue
+    drawable++
+    if (!inView(b, 4 * (el.data.style?.width ?? el.data.width ?? 2))) continue   // room for arrow heads
+    shown++
+    if (el.element_id === S.editing) continue   // the text box stands in for it
+    const left = S.erase?.pieces.get(el.element_id)
+    if (left) for (const points of left) renderEl(mainCtx, { ...el, data: { ...el.data, points } })
+    else renderEl(mainCtx, el)
+  }
   mainCtx.restore()
-  updateDeleteBtn()
-  $('btn-export').disabled = !sorted.length
+  $('btn-export').disabled = !els.length
+  $('btn-back').hidden = !drawable || shown > 0
+  syncUI()
 }
 
-function clearOver() { clearCtx(overCtx, overCvs); updateDeleteBtn() }
+// Call after moving or zooming the view
+function viewChanged() {
+  renderBg(); renderAll(); drawSelectionOverlay()
+  $('zoom-lbl').textContent = Math.round(S.cam.scale * 100) + '%'
+  textBox?.place()
+  for (const el of $('cursors').children) placeCursor(el)
+}
+
+function clearOver() { clearCtx(overCtx, overCvs); syncUI() }
 
 function selectedLive() {
   return [...S.selected].filter(eid => S.elements.has(eid) && !S.elements.get(eid).deleted)
 }
 
-// Touch screens have no Delete key, so CSS shows this button there
-function updateDeleteBtn() {
-  const n = selectedLive().length
-  $('btn-delete').hidden = !n
-  $('btn-delete-lbl').textContent = n > 1 ? `Delete ${n} items` : 'Delete'
-}
-
 function deleteSelected() {
+  finishEdit()
   const element_ids = selectedLive()
   if (element_ids.length) {
     pushAction({ type: 'delete', snapshots: element_ids.map(snapshotEl) })
@@ -525,18 +564,20 @@ function drawShape(ctx, d) {
   ctx.stroke()
 }
 
+// One outline, so a see-through arrow has no darker patch where head and shaft meet
 function drawArrow(ctx, x1, y1, x2, y2, lw, color) {
-  const hl  = Math.max(10, lw * 4)
-  const ang = Math.atan2(y2 - y1, x2 - x1)
-  ctx.strokeStyle = ctx.fillStyle = color
-  ctx.lineWidth   = lw
-  ctx.lineCap     = 'round'
-  ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(x2, y2); ctx.stroke()
+  const hl = Math.max(10, lw * 4), len = Math.hypot(x2 - x1, y2 - y1)
+  const bx = len - hl * Math.cos(Math.PI / 6), by = hl / 2
+  ctx.save()
+  ctx.translate(x1, y1); ctx.rotate(Math.atan2(y2 - y1, x2 - x1))
+  ctx.fillStyle = color
   ctx.beginPath()
-  ctx.moveTo(x2, y2)
-  ctx.lineTo(x2 - hl * Math.cos(ang - Math.PI / 6), y2 - hl * Math.sin(ang - Math.PI / 6))
-  ctx.lineTo(x2 - hl * Math.cos(ang + Math.PI / 6), y2 - hl * Math.sin(ang + Math.PI / 6))
-  ctx.closePath(); ctx.fill()
+  ctx.rect(0, -lw / 2, len, lw)
+  ctx.moveTo(lw / 2, 0);       ctx.arc(0, 0, lw / 2, 0, Math.PI * 2)
+  ctx.moveTo(len + lw / 2, 0); ctx.arc(len, 0, lw / 2, 0, Math.PI * 2)
+  ctx.moveTo(len, 0); ctx.lineTo(bx, by); ctx.lineTo(bx, -by); ctx.closePath()
+  ctx.fill()
+  ctx.restore()
 }
 
 function setTextFont(ctx, d) {
@@ -565,97 +606,265 @@ function cvsPt(wx, wy) {
 
 function doZoom(factor, cx, cy) {
   const prev = S.cam.scale
-  S.cam.scale = Math.min(20, Math.max(0.05, prev * factor))
+  S.cam.scale = Math.min(20, Math.max(0.02, prev * factor))
   S.cam.x = cx - (cx - S.cam.x) * (S.cam.scale / prev)
   S.cam.y = cy - (cy - S.cam.y) * (S.cam.scale / prev)
-  renderBg(); renderAll(); drawSelectionOverlay(); updateZoomLbl()
+  viewChanged()
 }
 
-function updateZoomLbl() { $('zoom-lbl').textContent = Math.round(S.cam.scale * 100) + '%' }
+function zoomCentre(factor) { const [w, h] = viewSize(); doZoom(factor, w / 2, h / 2) }
 
-// ─── Select tool helpers ──────────────────────────────────────────────────────
-function elBounds(el) {
+// ─── Geometry ─────────────────────────────────────────────────────────────────
+const measureCtx = document.createElement('canvas').getContext('2d')
+const isEraserMark = el => el.data.tool === 'eraser'   // white paint left by the old eraser
+const isLine = el => el.type === 'shape' && ['line', 'arrow'].includes(el.data.kind)
+const r2 = v => Math.round(v * 100) / 100
+
+function unionBox(boxes) {
+  let x = Infinity, y = Infinity, r = -Infinity, b = -Infinity
+  for (const k of boxes) { x = Math.min(x, k.x); y = Math.min(y, k.y); r = Math.max(r, k.x + k.w); b = Math.max(b, k.y + k.h) }
+  return { x, y, w: r - x, h: b - y }
+}
+
+// The box an element's own coordinates span, without line thickness
+function geomBox(el) {
   const d = el.data
-  if (el.type === 'stroke') {
-    if (!d.points?.length) return null
-    let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity
-    for (const [x, y] of d.points) {
-      minX = Math.min(minX, x); maxX = Math.max(maxX, x)
-      minY = Math.min(minY, y); maxY = Math.max(maxY, y)
-    }
-    const pad = (d.width || 2) / 2
-    return { x: minX - pad, y: minY - pad, w: maxX - minX + pad * 2, h: maxY - minY + pad * 2 }
-  }
-  if (el.type === 'shape') {
-    const lw = (d.style?.width ?? d.width ?? 2) / 2
-    if (d.kind === 'rect' || d.kind === 'ellipse') {
-      return {
-        x: Math.min(d.x, d.x + d.w) - lw, y: Math.min(d.y, d.y + d.h) - lw,
-        w: Math.abs(d.w) + lw * 2,         h: Math.abs(d.h) + lw * 2,
-      }
-    }
-    if (d.kind === 'line' || d.kind === 'arrow') {
-      const pad = lw + 6
-      return {
-        x: Math.min(d.x, d.x + d.w) - pad, y: Math.min(d.y, d.y + d.h) - pad,
-        w: Math.abs(d.w) + pad * 2,          h: Math.abs(d.h) + pad * 2,
-      }
-    }
-  }
+  if (el.type === 'stroke') return d.points?.length ? unionBox(d.points.map(([x, y]) => ({ x, y, w: 0, h: 0 }))) : null
+  if (el.type === 'shape' && ['rect', 'ellipse', 'line', 'arrow'].includes(d.kind))
+    return { x: Math.min(d.x, d.x + d.w), y: Math.min(d.y, d.y + d.h), w: Math.abs(d.w), h: Math.abs(d.h) }
   if (el.type === 'text') {
-    const sz = d.size || 18
-    const lines = (d.content || '').split('\n')
-    return { x: d.x, y: d.y, w: lines.reduce((m, l) => Math.max(m, l.length), 0) * sz * 0.6, h: lines.length * sz * 1.35 }
+    const sz = d.size || 18, lines = String(d.content ?? '').split('\n')
+    setTextFont(measureCtx, d)
+    return {
+      x: d.x, y: d.y, w: Math.max(...lines.map(l => measureCtx.measureText(l).width)),
+      h: (lines.length * 1.35 + 0.3) * sz,   // descenders on the last line
+    }
   }
   return null
 }
 
+function elBounds(el) {
+  const b = geomBox(el), d = el.data
+  if (!b || el.type === 'text') return b
+  const pad = (d.style?.width ?? d.width ?? 2) / 2 + (isLine(el) ? 6 : 0)
+  return { x: b.x - pad, y: b.y - pad, w: b.w + pad * 2, h: b.h + pad * 2 }
+}
+
+function pointSegDist([px, py], [ax, ay], [bx, by]) {
+  const dx = bx - ax, dy = by - ay
+  const t = Math.max(0, Math.min(1, ((px - ax) * dx + (py - ay) * dy) / (dx * dx + dy * dy || 1)))
+  return Math.hypot(px - ax - t * dx, py - ay - t * dy)
+}
+
+function segDist(a, b, c, d) {
+  const side = (p, q, r) => Math.sign((q[0] - p[0]) * (r[1] - p[1]) - (q[1] - p[1]) * (r[0] - p[0]))
+  if (side(a, b, c) * side(a, b, d) < 0 && side(c, d, a) * side(c, d, b) < 0) return 0
+  return Math.min(pointSegDist(a, c, d), pointSegDist(b, c, d), pointSegDist(c, a, b), pointSegDist(d, a, b))
+}
+
+function inside([x, y], pts) {
+  let odd = false
+  for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) {
+    const [xi, yi] = pts[i], [xj, yj] = pts[j]
+    if (yi > y !== yj > y && x < (xj - xi) * (y - yi) / (yj - yi) + xi) odd = !odd
+  }
+  return odd
+}
+
+function outline(el) {
+  const d = el.data
+  if (el.type === 'stroke') return d.points
+  if (isLine(el)) return [[d.x, d.y], [d.x + d.w, d.y + d.h]]
+  const { x, y, w, h } = geomBox(el)
+  if (d.kind === 'ellipse') return Array.from({ length: 49 }, (_, i) => {
+    const a = i * Math.PI / 24
+    return [x + w / 2 + Math.cos(a) * w / 2, y + h / 2 + Math.sin(a) * h / 2]
+  })
+  return [[x, y], [x + w, y], [x + w, y + h], [x, y + h], [x, y]]
+}
+
+// Does the line from a to b come within r of what is painted?
+function touches(el, a, b, r) {
+  const box = elBounds(el)
+  if (!box || Math.max(a[0], b[0]) < box.x - r || Math.min(a[0], b[0]) > box.x + box.w + r
+           || Math.max(a[1], b[1]) < box.y - r || Math.min(a[1], b[1]) > box.y + box.h + r) return false
+  const pts = outline(el)
+  if ((el.type === 'text' || getFill(el) !== 'transparent') && inside(a, pts)) return true
+  if (el.type !== 'text') r += (el.data.style?.width ?? el.data.width ?? 2) / 2
+  if (pts.length === 1) return pointSegDist(pts[0], a, b) <= r
+  return pts.some((p, i) => i && segDist(a, b, pts[i - 1], p) <= r)
+}
+
+// What was clicked: the top painted thing, or else the smallest empty shape around the point
 function hitTest(wx, wy, tolPx = 6) {
-  const tol = tolPx / S.cam.scale
-  return [...S.elements.values()]
-    .filter(el => !el.deleted)
-    .sort((a, b) => b.z_index - a.z_index)
-    .find(el => {
-      const b = elBounds(el)
-      return b && wx >= b.x - tol && wx <= b.x + b.w + tol
-                && wy >= b.y - tol && wy <= b.y + b.h + tol
-    }) ?? null
+  const p = [wx, wy], tol = tolPx / S.cam.scale
+  const els = liveEls().filter(el => !isEraserMark(el)).sort((a, b) => b.z_index - a.z_index)
+  return els.find(el => touches(el, p, p, tol))
+    ?? els.filter(el => ['rect', 'ellipse'].includes(el.data.kind) && inside(p, outline(el)))
+          .sort((a, b) => Math.abs(a.data.w * a.data.h) - Math.abs(b.data.w * b.data.h))[0] ?? null
+}
+
+// ─── Selection frame and resizing ─────────────────────────────────────────────
+// Where each handle sits on the frame, as fractions of its width and height
+const HANDLES = { nw: [0, 0], n: [.5, 0], ne: [1, 0], e: [1, .5], se: [1, 1], s: [.5, 1], sw: [0, 1], w: [0, .5] }
+const HANDLE_CURSORS = { nw: 'nwse-resize', se: 'nwse-resize', ne: 'nesw-resize', sw: 'nesw-resize', n: 'ns-resize', s: 'ns-resize', e: 'ew-resize', w: 'ew-resize' }
+
+function selectionFrame() {
+  const els = selectedLive().map(eid => S.elements.get(eid)).filter(geomBox)
+  if (!els.length) return null
+  if (els.length === 1 && isLine(els[0])) {
+    const { x, y, w, h } = els[0].data
+    return { els, line: true, handles: [['start', x, y], ['end', x + w, y + h]] }
+  }
+  const pad = 6 / S.cam.scale, b = unionBox(els.map(elBounds))
+  const box = { x: b.x - pad, y: b.y - pad, w: b.w + pad * 2, h: b.h + pad * 2 }
+  const uniform = els.length > 1 || els[0].type === 'text'   // these keep their proportions
+  const handles = Object.entries(HANDLES)
+    .filter(([, [fx, fy]]) => fx !== .5 && fy !== .5 || !uniform && (fx === .5 ? box.w : box.h) * S.cam.scale > 48)
+    .map(([name, [fx, fy]]) => [name, box.x + box.w * fx, box.y + box.h * fy])
+  return { els, box, uniform, handles }
+}
+
+function handleAt(wx, wy, touch) {
+  const f = selectionFrame()
+  if (!f) return null
+  const reach = (touch ? 20 : 8) / S.cam.scale
+  // Reach less far inwards on small things, so they can still be dragged
+  const near = (d, at, side) => Math.abs(d) <= (at === 0 && d < 0 || at === 1 && d > 0 ? reach : Math.min(reach, side / 4))
+  return f.handles.find(([name, x, y]) => {
+    if (f.line) return Math.hypot(wx - x, wy - y) <= reach
+    const [fx, fy] = HANDLES[name]
+    return near(wx - x, fx, f.box.w) && near(wy - y, fy, f.box.h)
+  })?.[0] ?? null
+}
+
+function startResize(handle, from) {
+  const { els, uniform } = selectionFrame()
+  S.resize = { handle, from, uniform, box: unionBox(els.map(geomBox)), orig: new Map(els.map(el => [el.element_id, elState(el)])) }
+}
+
+function moveResize(wx, wy, keepShape) {
+  const { handle, from, box: g, orig } = S.resize
+  const dx = wx - from[0], dy = wy - from[1]
+  if (!HANDLES[handle]) {
+    for (const [eid, { data: d }] of orig)
+      setGeometry(eid, handle === 'start' ? { x: d.x + dx, y: d.y + dy, w: d.w - dx, h: d.h - dy } : { w: d.w + dx, h: d.h + dy })
+    return
+  }
+  const [fx, fy] = HANDLES[handle]
+  const ax = g.x + (1 - fx) * g.w, ay = g.y + (1 - fy) * g.h   // this side or corner stays put
+  const vx = (fx * 2 - 1) * g.w,   vy = (fy * 2 - 1) * g.h
+  const least = side => Math.min(1, 4 / S.cam.scale / (side || 1))
+  let sx = vx ? Math.max(least(g.w), 1 + dx / vx) : 1
+  let sy = vy ? Math.max(least(g.h), 1 + dy / vy) : 1
+  if (S.resize.uniform || keepShape && fx !== .5 && fy !== .5) {
+    let k = 1 + (dx * vx + dy * vy) / (vx * vx + vy * vy || 1)
+    k = Math.max(k, least(Math.max(g.w, g.h)))
+    for (const { type, data } of orig.values()) if (type === 'text') k = Math.min(400 / (data.size || 18), Math.max(6 / (data.size || 18), k))
+    sx = sy = k
+  }
+  const X = x => r2(ax + (x - ax) * sx), Y = y => r2(ay + (y - ay) * sy)
+  for (const [eid, { type, data: d }] of orig)
+    setGeometry(eid, type === 'stroke' ? { points: d.points.map(([x, y]) => [X(x), Y(y)]) }
+      : type === 'text' ? { x: X(d.x), y: Y(d.y), size: r2((d.size || 18) * sx) }
+      : { x: X(d.x), y: Y(d.y), w: r2(d.w * sx), h: r2(d.h * sy) })
+}
+
+function setGeometry(eid, geometry) {
+  const el = S.elements.get(eid)
+  if (el) el.data = { ...el.data, ...geometry }
 }
 
 function drawSelectionOverlay() {
   clearOver()
-  if (!S.selected.size) return
+  const px = 1 / S.cam.scale, f = S.editing ? null : selectionFrame()
   overCtx.save()
   applyCam(overCtx)
-  for (const eid of S.selected) {
-    const el = S.elements.get(eid)
-    if (!el || el.deleted) continue
-    const b = elBounds(el)
-    if (!b) continue
-    const pad  = 6  / S.cam.scale
-    const lw   = 1.5 / S.cam.scale
-    const dash = 5  / S.cam.scale
-    const hs   = 7  / S.cam.scale
-    overCtx.strokeStyle = '#5c6bc0'
-    overCtx.lineWidth   = lw
-    overCtx.setLineDash([dash, dash])
-    overCtx.strokeRect(b.x - pad, b.y - pad, b.w + pad * 2, b.h + pad * 2)
-    overCtx.setLineDash([])
-    for (const [hx, hy] of [
-      [b.x - pad,       b.y - pad],       [b.x + b.w + pad, b.y - pad],
-      [b.x - pad,       b.y + b.h + pad], [b.x + b.w + pad, b.y + b.h + pad],
-    ]) {
-      overCtx.fillStyle = '#fff'; overCtx.strokeStyle = '#5c6bc0'
-      overCtx.fillRect(hx - hs/2, hy - hs/2, hs, hs)
-      overCtx.strokeRect(hx - hs/2, hy - hs/2, hs, hs)
+  overCtx.strokeStyle = '#5c6bc0'; overCtx.fillStyle = '#fff'
+  if (f) {
+    overCtx.lineWidth = px
+    if (f.els.length > 1) for (const b of f.els.map(elBounds)) overCtx.strokeRect(b.x, b.y, b.w, b.h)
+    overCtx.lineWidth = 1.5 * px
+    if (f.box) overCtx.strokeRect(f.box.x, f.box.y, f.box.w, f.box.h)
+    for (const [, x, y] of f.handles) {
+      overCtx.beginPath(); overCtx.arc(x, y, 4.5 * px, 0, Math.PI * 2); overCtx.fill(); overCtx.stroke()
     }
   }
+  if (S.marquee) {
+    const { from: [x, y], to } = S.marquee
+    overCtx.lineWidth = px; overCtx.fillStyle = 'rgba(92,107,192,.12)'
+    overCtx.fillRect(x, y, to[0] - x, to[1] - y); overCtx.strokeRect(x, y, to[0] - x, to[1] - y)
+  }
   overCtx.restore()
+}
+
+// ─── Eraser ───────────────────────────────────────────────────────────────────
+// Rubs out the part of a pen line it touches; anything else it touches goes entirely
+function eraseTo(to) {
+  const { last, pieces } = S.erase, r = S.eraserWidth / 2 / S.cam.scale
+  for (const el of liveEls()) {
+    if (isEraserMark(el)) continue
+    const d = el.data, left = pieces.get(el.element_id)
+    if (!left && !touches(el, last, to, r)) continue
+    const line = el.type === 'stroke' && getFill(el) === 'transparent'
+    pieces.set(el.element_id, line ? (left ?? [d.points]).flatMap(pts => rubOut(pts, last, to, r + (d.width || 2) / 2)) : [])
+  }
+  S.erase.last = to
+}
+
+// The runs of points that stay further than r from the line a–b
+function rubOut(points, a, b, r) {
+  const out = []
+  let run = [], last = null
+  const add = (p, keep) => {
+    if (pointSegDist(p, a, b) > r) {
+      if (keep || !run.length) run.push(p)
+      last = p
+      return
+    }
+    if (run.length && run.at(-1) !== last) run.push(last)
+    if (run.length > 1) out.push(run)
+    run = []
+  }
+  points.forEach((q, i) => {
+    const p = points[i - 1]
+    if (p) {
+      // Long segments are cut part way along
+      const n = segDist(p, q, a, b) > r ? 1 : Math.min(2000, Math.ceil(Math.hypot(q[0] - p[0], q[1] - p[1]) / Math.max(r / 6, .1)))
+      for (let k = 1; k < n; k++) add([r2(p[0] + (q[0] - p[0]) * k / n), r2(p[1] + (q[1] - p[1]) * k / n)], false)
+    }
+    add(q, true)
+  })
+  if (run.length > 1) out.push(run)
+  return out
+}
+
+function finishErase() {
+  const changes = []
+  for (const [eid, left] of S.erase.pieces) {
+    const el = S.elements.get(eid)
+    if (!el || el.deleted || left.length === 1 && left[0].length === el.data.points.length) continue
+    const before = elState(el)
+    changes.push({ element_id: eid, before, after: null })
+    for (const points of left) changes.push({ element_id: newId(), before: null, after: { ...before, data: { ...before.data, points } } })
+  }
+  S.erase = null
+  record(changes)
+  renderAll()
+}
+
+function drawEraserRing(e) {
+  const r = overCvs.getBoundingClientRect()
+  drawSelectionOverlay()
+  overCtx.beginPath(); overCtx.arc(e.clientX - r.left, e.clientY - r.top, S.eraserWidth / 2, 0, Math.PI * 2)
+  overCtx.fillStyle = 'rgba(255,255,255,.6)'; overCtx.strokeStyle = '#757575'; overCtx.lineWidth = 1
+  overCtx.fill(); overCtx.stroke()
 }
 
 // ─── Pointer input (mouse, touch, stylus) ─────────────────────────────────────
 // One pointer at a time drives the current tool; two fingers pan and zoom.
 const ptr = {
+  at: null,             // { clientX, clientY } of the mouse while over the canvas
   active: null,         // { id, type, x, y, moved } — the pointer driving the tool
   touches: new Map(),   // pointerId → { x, y } for fingers on the canvas
   pinch: null,          // { ids, x, y, dist }
@@ -670,9 +879,27 @@ overCvs.addEventListener('wheel', onWheel, { passive: false })
 // Text opens on click, the last event of a tap: any earlier, and the mouse events browsers
 // simulate after a touch would land on the new text box and close it
 overCvs.addEventListener('click', e => {
-  if (!S.textTap) return
-  S.textTap = false
-  openTextInput(...worldPt(e))
+  if (S.textTap) {
+    S.textTap = false
+    const [wx, wy] = worldPt(e), hit = hitTest(wx, wy, 2)
+    if (hit?.type === 'text') openText(hit.data.x, hit.data.y, hit)
+    else openText(wx, wy - S.textSize)   // puts the first line at the pointer
+  } else if (S.tapped?.again) {
+    const el = S.elements.get(S.tapped.eid)
+    S.tapped = null
+    if (el && !el.deleted) openText(el.data.x, el.data.y, el)
+  }
+})
+overCvs.addEventListener('pointerleave', () => { ptr.at = null; if (S.tool === 'eraser' && !ptr.active) drawSelectionOverlay() })
+// Safari reports a trackpad pinch this way; other browsers send Ctrl+wheel
+let pinchScale = 1
+overCvs.addEventListener('gesturestart', e => { e.preventDefault(); pinchScale = 1 })
+overCvs.addEventListener('gesturechange', e => {
+  e.preventDefault()
+  if (ptr.touches.size) return
+  const r = overCvs.getBoundingClientRect()
+  doZoom(e.scale / pinchScale, e.clientX - r.left, e.clientY - r.top)
+  pinchScale = e.scale
 })
 // Keep the canvas from taking focus
 overCvs.addEventListener('mousedown', e => e.preventDefault())
@@ -696,6 +923,7 @@ function onPointerDown(e) {
   if (touch && ptr.touches.size > 1) return   // fingers left over from a pinch
 
   S.textTap = false
+  finishEdit(); closePopups()
   document.activeElement?.blur()   // commits an open text box and hides the phone keyboard
   try { overCvs.setPointerCapture(e.pointerId) } catch (_) {}
   ptr.active = { id: e.pointerId, type: e.pointerType, x: e.clientX, y: e.clientY, moved: 0 }
@@ -704,6 +932,7 @@ function onPointerDown(e) {
 
 function onPointerMove(e) {
   if (ptr.touches.has(e.pointerId)) ptr.touches.set(e.pointerId, { x: e.clientX, y: e.clientY })
+  ptr.at = e.pointerType === 'mouse' ? { clientX: e.clientX, clientY: e.clientY } : null
   if (ptr.pinch) { movePinch(); return }
   const a = ptr.active
   if (a ? a.id !== e.pointerId : e.pointerType === 'touch') return
@@ -723,9 +952,11 @@ function onPointerEnd(e, cancelled) {
 // Abandon whatever the active pointer was doing, without saving it
 function cancelGesture() {
   ptr.active = null
-  if (S.selectDrag) applyMoveLocally([...S.selected], -S.selectDrag.totalDx, -S.selectDrag.totalDy)
+  if (S.selectDrag) applyMoveLocally(S.selectDrag.ids, -S.selectDrag.totalDx, -S.selectDrag.totalDy)
+  if (S.resize) for (const [eid, { data }] of S.resize.orig) setGeometry(eid, data)
+  if (S.marquee) S.selected = S.marquee.base
   S.drawing = S.panning = S.textTap = false
-  S.panStart = S.currentId = S.selectDrag = null
+  S.panStart = S.currentId = S.selectDrag = S.resize = S.marquee = S.erase = S.tapped = null
   renderAll(); drawSelectionOverlay()
 }
 
@@ -757,31 +988,61 @@ function onDown(e) {
 
   if (S.tool === 'text') { S.textTap = true; return }
 
-  if (S.tool === 'select') {
-    const [wx, wy] = worldPt(e)
-    const hit = hitTest(wx, wy, e.pointerType === 'touch' ? 14 : 6)
-    if (hit) {
-      if (!e.shiftKey) S.selected.clear()
-      S.selected.add(hit.element_id)
-      if (canFill(hit)) showFill(getFill(hit))
-      S.selectDrag = { lastWx: wx, lastWy: wy, totalDx: 0, totalDy: 0 }
-    } else {
-      S.selected.clear()
-      S.selectDrag = null
-      clearOver()
-    }
-    drawSelectionOverlay()
+  const [wx, wy] = worldPt(e)
+  if (S.tool === 'select') { downSelect(e, wx, wy); return }
+
+  if (S.tool === 'eraser') {
+    S.erase = { last: [wx, wy], pieces: new Map() }
+    eraseTo([wx, wy]); renderAll(); drawEraserRing(e)
     return
   }
 
   S.drawing   = true
   S.currentId = newId()
-  const [wx, wy] = worldPt(e)
+  if (SHAPES.includes(S.tool)) S.shapeStart = [wx, wy]
+  else S.pts = [[wx, wy]]
+}
 
-  if (['pen','marker','eraser'].includes(S.tool)) {
-    S.pts = [[wx, wy]]
+function downSelect(e, wx, wy) {
+  const touch = e.pointerType === 'touch'
+  const handle = handleAt(wx, wy, touch)
+  if (handle) { S.tapped = null; startResize(handle, [wx, wy]); return }
+
+  const box = selectionFrame()?.box
+  const inFrame = box && wx >= box.x && wx <= box.x + box.w && wy >= box.y && wy <= box.y + box.h
+  const hit = hitTest(wx, wy, touch ? 14 : 6)
+  const eid = hit?.element_id, had = S.selected.has(eid)
+  S.tapped = hit?.type === 'text' ? { eid, time: e.timeStamp, again: S.tapped?.eid === eid && e.timeStamp - S.tapped.time < 450 } : null
+
+  if (hit && e.shiftKey && had) { S.selected.delete(eid); drawSelectionOverlay(); return }
+  if (hit || inFrame && !e.shiftKey) {
+    if (hit && !had) { if (!e.shiftKey) S.selected.clear(); S.selected.add(eid) }
+    S.selectDrag = {
+      ids: selectedLive(), lastWx: wx, lastWy: wy, totalDx: 0, totalDy: 0, moving: false,
+      narrow: !e.shiftKey && (had || !hit) ? eid ?? '' : null,   // a click without a drag selects just this
+    }
   } else {
-    S.shapeStart = [wx, wy]
+    if (!e.shiftKey) S.selected.clear()
+    S.marquee = { from: [wx, wy], to: [wx, wy], base: new Set(S.selected) }
+  }
+  drawSelectionOverlay()
+}
+
+function inProgress(tool, wx, wy) {
+  if (!SHAPES.includes(tool)) return {
+    type: 'stroke',
+    data: {
+      points: S.pts, color: S.color, width: tool === 'marker' ? S.markerWidth : S.strokeWidth,
+      opacity: tool === 'marker' ? 0.35 : S.opacity, tool,
+    },
+  }
+  const [x, y] = S.shapeStart
+  return {
+    type: 'shape',
+    data: {
+      kind: tool, x, y, w: wx - x, h: wy - y, color: S.color, opacity: S.opacity,
+      style: { stroke: S.color, fill: S.fill, width: S.strokeWidth },
+    },
   }
 }
 
@@ -796,160 +1057,277 @@ function onMove(e) {
   if (S.panning && S.panStart) {
     S.cam.x = S.panStart.cx + (e.clientX - S.panStart.mx)
     S.cam.y = S.panStart.cy + (e.clientY - S.panStart.my)
-    renderBg(); renderAll(); drawSelectionOverlay(); return
-  }
-
-  if (S.tool === 'select' && S.selectDrag && S.selected.size) {
-    const [wx, wy] = worldPt(e)
-    const dx = wx - S.selectDrag.lastWx
-    const dy = wy - S.selectDrag.lastWy
-    S.selectDrag.lastWx = wx; S.selectDrag.lastWy = wy
-    S.selectDrag.totalDx += dx; S.selectDrag.totalDy += dy
-    for (const eid of S.selected) {
-      const el = S.elements.get(eid); if (!el) continue
-      const d = el.data
-      if (d.points) d.points = d.points.map(([x, y]) => [x + dx, y + dy])
-      else { d.x = (d.x || 0) + dx; d.y = (d.y || 0) + dy }
+    viewChanged()
+  } else if (S.resize) {
+    moveResize(wx, wy, e.shiftKey)
+    renderAll(); drawSelectionOverlay()
+  } else if (S.selectDrag) {
+    const drag = S.selectDrag
+    drag.moving ||= ptr.active.moved >= (e.pointerType === 'touch' ? 6 : 3)   // ignore a shaky click
+    if (!drag.moving) return
+    const dx = wx - drag.lastWx, dy = wy - drag.lastWy
+    drag.lastWx = wx; drag.lastWy = wy
+    drag.totalDx += dx; drag.totalDy += dy
+    applyMoveLocally(drag.ids, dx, dy)
+    renderAll(); drawSelectionOverlay()
+  } else if (S.marquee) {
+    const { from, base } = S.marquee
+    S.marquee.to = [wx, wy]
+    const x1 = Math.min(from[0], wx), x2 = Math.max(from[0], wx), y1 = Math.min(from[1], wy), y2 = Math.max(from[1], wy)
+    S.selected = new Set(base)
+    for (const el of liveEls()) {
+      const b = geomBox(el)
+      if (b && b.x >= x1 && b.y >= y1 && b.x + b.w <= x2 && b.y + b.h <= y2) S.selected.add(el.element_id)
     }
-    renderAll(); drawSelectionOverlay(); return
-  }
-
-  if (!S.drawing) return
-
-  if (['pen','marker','eraser'].includes(S.tool)) {
-    S.pts.push([wx, wy])
+    drawSelectionOverlay()
+  } else if (S.erase) {
+    eraseTo([wx, wy]); renderAll(); drawEraserRing(e)
+  } else if (S.drawing) {
+    if (!SHAPES.includes(S.tool)) S.pts.push([wx, wy])
     clearOver()
     overCtx.save(); applyCam(overCtx)
-    overCtx.globalAlpha = S.tool === 'marker' ? 0.35 : S.opacity
-    drawStroke(overCtx, {
-      points: S.pts,
-      color: S.tool === 'eraser' ? '#ffffff' : S.color,
-      width: S.tool === 'eraser' ? S.strokeWidth * 2.5 : S.strokeWidth,
-    })
+    renderEl(overCtx, inProgress(S.tool, wx, wy))
     overCtx.restore()
-  } else if (['rect','ellipse','line','arrow'].includes(S.tool)) {
-    const [sx, sy] = S.shapeStart
-    clearOver()
-    overCtx.save(); applyCam(overCtx)
-    drawShape(overCtx, {
-      kind: S.tool, x: sx, y: sy, w: wx - sx, h: wy - sy,
-      color: S.color, style: { stroke: S.color, fill: S.fill, width: S.strokeWidth },
-    })
-    overCtx.restore()
-  }
+  } else if (!S.spaceDown && S.tool === 'select') {
+    overCvs.style.cursor = HANDLE_CURSORS[handleAt(wx, wy)] ?? (hitTest(wx, wy) ? 'move' : 'default')
+  } else if (!S.spaceDown && S.tool === 'eraser') drawEraserRing(e)
 }
 
 function onUp(e) {
   if (S.panning) {
     S.panning = false; S.panStart = null
-    overCvs.style.cursor = S.spaceDown ? 'grab' : getCursor(); return
+    overCvs.style.cursor = getCursor(); return
   }
-
   if (S.textTap) return   // the click that follows opens the text box
 
-  if (S.tool === 'select') {
-    if (S.selectDrag && S.selected.size) {
-      const { totalDx, totalDy } = S.selectDrag
-      if (Math.abs(totalDx) > 0.5 || Math.abs(totalDy) > 0.5) {
-        const element_ids = [...S.selected]
-        pushAction({ type: 'move', element_ids, dx: totalDx, dy: totalDy })
-        postEvent({ type: 'element.move', payload: { element_ids, dx: totalDx, dy: totalDy } })
-      }
-    }
-    S.selectDrag = null
+  if (S.resize) {
+    const { orig } = S.resize
+    S.resize = null
+    record(changedSince(orig))
     drawSelectionOverlay()
     return
   }
+  if (S.selectDrag) {
+    const { ids, totalDx: dx, totalDy: dy, moving, narrow } = S.selectDrag
+    S.selectDrag = null
+    if (moving) {
+      S.tapped = null
+      pushAction({ type: 'move', element_ids: ids, dx, dy })
+      postEvent({ type: 'element.move', payload: { element_ids: ids, dx, dy } })
+    } else if (narrow !== null) S.selected = new Set(narrow ? [narrow] : [])
+    drawSelectionOverlay()
+    return
+  }
+  if (S.marquee) { S.marquee = null; drawSelectionOverlay(); return }
+  if (S.erase) { finishErase(); if (e.pointerType === 'touch') clearOver(); return }
 
   if (!S.drawing) return
   S.drawing = false
-
-  const [wx, wy] = worldPt(e)
   const eid = S.currentId; S.currentId = null
-  if (!eid) return
-
-  let ev = null
-
-  if (['pen','marker','eraser'].includes(S.tool)) {
-    if (S.pts.length === 1) S.pts.push([wx + 0.5, wy + 0.5])
-    const isEraser = S.tool === 'eraser'
-    const data = {
-      points: S.pts,
-      color: isEraser ? '#ffffff' : S.color,
-      width: isEraser ? S.strokeWidth * 2.5 : S.strokeWidth,
-      opacity: S.tool === 'marker' ? 0.35 : S.opacity,
-      tool: S.tool,
-    }
-    addLocal(eid, 'stroke', S.elements.size, data)
-    ev = { type: 'element.create', payload: { element_id: eid, type: 'stroke', z_index: S.elements.size - 1, data } }
-
-  } else if (['rect','ellipse','line','arrow'].includes(S.tool)) {
-    const [sx, sy] = S.shapeStart
-    const w = wx - sx, h = wy - sy
-    if (Math.abs(w) < 3 && Math.abs(h) < 3) { clearOver(); return }
-    const data = {
-      kind: S.tool, x: sx, y: sy, w, h,
-      color: S.color, style: { stroke: S.color, fill: S.fill, width: S.strokeWidth },
-    }
-    addLocal(eid, 'shape', S.elements.size, data)
-    ev = { type: 'element.create', payload: { element_id: eid, type: 'shape', z_index: S.elements.size - 1, data } }
-  }
-
+  const [wx, wy] = worldPt(e)
   clearOver()
-  if (!ev) return
+  if (S.pts.length === 1) S.pts.push([wx + 0.5, wy + 0.5])
+  const { type, data } = inProgress(S.tool, wx, wy)
+  if (type === 'shape' && Math.abs(data.w) < 3 && Math.abs(data.h) < 3) return
 
-  renderAll()
+  const z_index = topZ()
+  addLocal(eid, type, z_index, data)
   pushAction({ type: 'create', snapshot: snapshotEl(eid) })
-  postEvent(ev)
+  postEvent({ type: 'element.create', payload: { element_id: eid, type, z_index, data } })
+  if (type === 'shape') afterDraw(eid)
+  renderAll()
 }
 
+// Back to Select with the new thing selected, ready to adjust
+function afterDraw(eid) {
+  if (S.lock) return
+  selectTool('select')
+  S.selected.add(eid)
+  drawSelectionOverlay()
+}
+
+// Scrolling moves the board; pinching, or scrolling with Ctrl or Cmd, zooms
 function onWheel(e) {
   e.preventDefault()
-  const r  = overCvs.getBoundingClientRect()
-  const cx = e.clientX - r.left, cy = e.clientY - r.top
-  const f  = e.deltaY < 0 ? 1.1 : 1 / 1.1
-  doZoom(f, cx, cy)
+  if (S.panning || ptr.pinch) return
+  const unit = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? cvArea.offsetHeight : 1
+  let dx = e.deltaX * unit, dy = e.deltaY * unit
+  if (e.ctrlKey || e.metaKey) {
+    const r = overCvs.getBoundingClientRect()
+    doZoom(Math.exp(-Math.max(-10, Math.min(10, dy)) * 0.01), e.clientX - r.left, e.clientY - r.top)
+    return
+  }
+  if (e.shiftKey && !dx) { dx = dy; dy = 0 }
+  S.cam.x -= dx; S.cam.y -= dy
+  viewChanged()
 }
 
-// ─── Text tool ────────────────────────────────────────────────────────────────
-function openTextInput(wx, wy) {
-  const wrap  = $('text-wrap')
-  const input = $('text-in')
-  const [cx, cy] = cvsPt(wx, wy)
-  wrap.style.left    = cx + 'px'
-  wrap.style.top     = cy + 'px'
-  wrap.style.display = 'block'
-  // Below 16px, iOS zooms the whole page when the box gets focus
-  input.style.fontSize = Math.max(matchMedia('(pointer: coarse)').matches ? 16 : 12, 18 * S.cam.scale) + 'px'
-  input.style.color    = S.color
-  input.value = ''
-  input.focus()
+// ─── Text ─────────────────────────────────────────────────────────────────────
+let textBox = null   // { place } while typing
 
-  const eid = newId()
+// Types new text at a point, or edits el
+function openText(x, y, el = null) {
+  finishEdit()
+  const wrap = $('text-wrap'), input = $('text-in')
+  const d = el?.data ?? { size: S.textSize, color: S.color, font: 'sans-serif', opacity: S.opacity }
+  const touch = matchMedia('(pointer: coarse)').matches
+  S.editing = el?.element_id ?? null
+  input.value = d.content ?? ''
+  input.style.color = d.color || '#1e1e1e'
+  input.style.fontFamily = d.font || 'sans-serif'
+  input.style.fontWeight = d.bold ? 'bold' : 'normal'
+  input.style.fontStyle  = d.italic ? 'italic' : 'normal'
 
-  function close() {
-    input.onblur = input.onkeydown = null
+  // Grows with the text, which sits exactly where it will be drawn
+  const place = () => {
+    const size = Math.max(touch ? 16 : 10, (d.size || 18) * S.cam.scale)   // below 16px, iOS zooms the whole page
+    setTextFont(measureCtx, { ...d, size })
+    const { fontBoundingBoxAscent: up, fontBoundingBoxDescent: down } = measureCtx.measureText('x')
+    const lines = input.value.split('\n'), [cx, cy] = cvsPt(x, y)
+    input.style.fontSize = size + 'px'
+    input.style.width  = Math.max(...lines.map(l => measureCtx.measureText(l).width)) + size * 0.6 + 16 + 'px'
+    input.style.height = lines.length * size * 1.35 + 10 + 'px'
+    wrap.style.left = cx - 8 + 'px'
+    wrap.style.top  = cy - 5 + (size * 1.35 - up + down) / 2 + 'px'
+  }
+
+  const close = () => {
+    input.onblur = input.onkeydown = input.oninput = null
     wrap.style.display = 'none'
+    textBox = S.editing = null
     cvArea.scrollTo(0, 0); scrollTo(0, 0)   // undo any scrolling done to reveal the box
+    renderAll(); drawSelectionOverlay()
   }
 
-  function commit() {
+  const commit = () => {
     close()
-    const content = input.value.trim()
-    if (!content) return
-    const data = { x: wx, y: wy, content, size: 18, color: S.color, font: 'sans-serif' }
-    addLocal(eid, 'text', S.elements.size, data)
-    renderAll()
-    pushAction({ type: 'create', snapshot: snapshotEl(eid) })
-    postEvent({ type: 'element.create', payload: { element_id: eid, type: 'text', z_index: S.elements.size - 1, data } })
+    const content = input.value.trimEnd()
+    if (el) {
+      const now = S.elements.get(el.element_id)
+      if (!now || now.deleted || content === now.data.content) return   // someone may have deleted it meanwhile
+      const before = elState(now)
+      record([{ element_id: el.element_id, before, after: content.trim() ? { ...before, data: { ...before.data, content } } : null }])
+    } else if (content.trim()) {
+      const element_id = newId()
+      record([{ element_id, before: null, after: { type: 'text', z_index: topZ(), data: { x, y, content, ...d } } }])
+      if (S.tool === 'text') afterDraw(element_id)
+    }
   }
 
+  wrap.style.display = 'block'
+  textBox = { place }
+  place()
+  renderAll(); drawSelectionOverlay()
+  input.focus()
+  if (el) input.select()
+  input.oninput = place
   input.onblur = commit
   input.onkeydown = ev => {
+    ev.stopPropagation()
+    if (ev.isComposing) return
     if (ev.key === 'Escape') close()
     if (ev.key === 'Enter' && !ev.shiftKey) { ev.preventDefault(); commit() }
-    ev.stopPropagation()
   }
+}
+
+// ─── Copy and paste ───────────────────────────────────────────────────────────
+const CLIP_TYPE = 'application/x-whiteboard'
+const paste = { at: '', times: 0 }
+
+// Adds copies of elements, moved by dx, dy, and selects them
+function addCopies(els, dx, dy) {
+  let z_index = topZ()
+  const changes = els.map(({ type, data }) => {
+    const d = structuredClone(data)
+    if (d.points) d.points = d.points.map(([x, y]) => [x + dx, y + dy])
+    else { d.x += dx; d.y += dy }
+    return { element_id: newId(), before: null, after: { type, z_index: z_index++, data: d } }
+  })
+  selectTool('select')
+  S.selected = new Set(changes.map(c => c.element_id))
+  record(changes)
+}
+
+function selectedInOrder() {
+  return selectedLive().map(eid => S.elements.get(eid)).filter(geomBox).sort((a, b) => a.z_index - b.z_index)
+}
+
+function duplicate() {
+  finishEdit()
+  const els = selectedInOrder()
+  if (els.length) addCopies(els, 20 / S.cam.scale, 20 / S.cam.scale)
+}
+
+// The clipboard can hold anything, so take only what can be drawn
+function readClip(text) {
+  const num = v => Number.isFinite(v)
+  let els
+  try { els = JSON.parse(text) } catch { return [] }
+  return (Array.isArray(els) ? els : []).filter(Boolean).slice(0, 5000).filter(({ type, data: d }) => d && (
+    type === 'stroke' ? Array.isArray(d.points) && d.points.length && d.points.every(p => Array.isArray(p) && num(p[0]) && num(p[1]))
+    : num(d.x) && num(d.y) && (type === 'text' ? typeof d.content === 'string' : type === 'shape' && SHAPES.includes(d.kind) && num(d.w) && num(d.h))))
+}
+
+function pasteEls(els) {
+  if (!els.length) return
+  finishEdit()
+  const [w, h] = viewSize(), r = overCvs.getBoundingClientRect()
+  const [tx, ty] = worldPt(ptr.at ?? { clientX: r.left + w / 2, clientY: r.top + h / 2 })
+  const at = [tx, ty].join()
+  paste.times = at === paste.at ? paste.times + 1 : 0   // step along rather than stacking up
+  paste.at = at
+  const b = unionBox(els.map(geomBox)), step = paste.times * 20 / S.cam.scale
+  addCopies(els, tx - b.x - b.w / 2 + step, ty - b.y - b.h / 2 + step)
+}
+
+function initClipboard() {
+  const ready = e => boardHasKeys(e.target) && !ptr.active
+  const copy = e => {
+    const els = selectedInOrder()
+    if (!ready(e) || !els.length || !getSelection().isCollapsed) return false
+    e.preventDefault()
+    finishEdit()
+    e.clipboardData.setData(CLIP_TYPE, JSON.stringify(els.map(({ type, data }) => ({ type, data }))))
+    e.clipboardData.setData('text/plain', els.filter(el => el.type === 'text').map(el => el.data.content).join('\n'))
+    return true
+  }
+  document.addEventListener('copy', copy)
+  document.addEventListener('cut', e => { if (copy(e)) deleteSelected() })
+  document.addEventListener('paste', e => {
+    if (!ready(e)) return
+    e.preventDefault()
+    const els = e.clipboardData.getData(CLIP_TYPE)
+    if (els) { pasteEls(readClip(els)); return }
+    const content = e.clipboardData.getData('text/plain').replace(/\r\n?/g, '\n').replace(/\t/g, '    ').trimEnd().slice(0, 10000)
+    if (content.trim()) pasteEls([{ type: 'text', data: { x: 0, y: 0, content, size: S.textSize, color: S.color, font: 'sans-serif', opacity: S.opacity } }])
+  })
+}
+
+// ─── Arranging ────────────────────────────────────────────────────────────────
+function arrange(front) {
+  finishEdit()
+  const els = selectedInOrder()
+  const others = liveEls().filter(el => !S.selected.has(el.element_id)).map(el => el.z_index)
+  if (!els.length || !others.length) return
+  const base = front ? others.reduce((a, b) => Math.max(a, b)) + 1 : others.reduce((a, b) => Math.min(a, b)) - els.length
+  record(els.map((el, i) => ({ element_id: el.element_id, before: elState(el), after: { ...elState(el), z_index: base + i } }))
+    .filter(c => c.before.z_index !== c.after.z_index))
+}
+
+function nudge(dx, dy) {
+  if (pending?.key !== 'nudge') {
+    finishEdit()
+    const p = pending = { key: 'nudge', ids: selectedLive(), dx: 0, dy: 0, commit() {
+      if (!p.dx && !p.dy) return
+      pushAction({ type: 'move', element_ids: p.ids, dx: p.dx, dy: p.dy })
+      postEvent({ type: 'element.move', payload: { element_ids: p.ids, dx: p.dx, dy: p.dy } })
+    } }
+  }
+  pending.dx += dx; pending.dy += dy
+  applyMoveLocally(pending.ids, dx, dy)
+  clearTimeout(pending.timer)
+  pending.timer = setTimeout(finishEdit, 400)   // a run of presses is one change
+  renderAll(); drawSelectionOverlay()
 }
 
 // ─── Remote cursors ───────────────────────────────────────────────────────────
@@ -976,14 +1354,20 @@ function showRemoteCursor(cid, label, wx, wy) {
     el.appendChild(dot); el.appendChild(name)
     layer.appendChild(el)
   }
-  const [cx, cy] = cvsPt(wx, wy)
-  el.style.left = cx + 'px'; el.style.top = cy + 'px'
+  el._at = [wx, wy]
+  placeCursor(el)
   clearTimeout(el._t)
   el._t = setTimeout(() => el.remove(), 6000)
 }
 
+function placeCursor(el) {
+  const [cx, cy] = cvsPt(...el._at)
+  el.style.left = cx + 'px'; el.style.top = cy + 'px'
+}
+
 // ─── Undo / Redo ──────────────────────────────────────────────────────────────
 async function undo() {
+  finishEdit()
   if (!S.undoStack.length || !S.boardId) return
   const action = S.undoStack.pop()
   S.redoStack.push(action)
@@ -1017,6 +1401,7 @@ async function undo() {
 }
 
 async function redo() {
+  finishEdit()
   if (!S.redoStack.length || !S.boardId) return
   const action = S.redoStack.pop()
   S.undoStack.push(action)
@@ -1048,32 +1433,69 @@ async function redo() {
   }
 }
 
-// ─── Grouped changes (AI, fill) ───────────────────────────────────────────────────────────────
+// ─── Changes to existing elements ─────────────────────────────────────────────
 // A 'change' action holds [{ element_id, before, after }]; null means "not on the board".
+const elState = el => ({ type: el.type, z_index: el.z_index, data: structuredClone(el.data) })
+const same = (a, b) => JSON.stringify(a) === JSON.stringify(b)
+
+// What to send so that one state becomes the other, leaving alone whatever others may have changed.
+// Updates cannot remove a field, so one that goes away is set to what it means when missing.
+const WHEN_MISSING = { opacity: 1, fill: 'transparent', size: 18, width: 2, color: '#1e1e1e' }
+function patchFor(from, to) {
+  const data = {}
+  for (const k of Object.keys({ ...from.data, ...to.data }))
+    if (!same(from.data[k], to.data[k])) data[k] = structuredClone(to.data[k] ?? WHEN_MISSING[k] ?? null)
+  return { ...(from.z_index !== to.z_index && { z_index: to.z_index }), data }
+}
+
+function changedSince(orig) {
+  return [...orig].filter(([eid]) => S.elements.has(eid) && !S.elements.get(eid).deleted)
+    .map(([element_id, before]) => ({ element_id, before, after: elState(S.elements.get(element_id)) }))
+    .filter(c => !same(c.before, c.after))
+}
+
+function record(changes) {
+  if (!changes.length) return
+  pushAction({ type: 'change', changes })
+  commitChanges(changes, 'before', 'after')
+}
+
 function applyChanges(changes, side) {
+  const other = side === 'after' ? 'before' : 'after'
   for (const c of changes) {
-    const el = S.elements.get(c.element_id), to = c[side]
-    if (!to) { if (el) el.deleted = true; S.selected.delete(c.element_id); continue }
+    const el = S.elements.get(c.element_id), to = c[side], from = c[other]
     const now = new Date().toISOString()
+    if (!to) { if (el) el.deleted = true; S.selected.delete(c.element_id); continue }
+    if (el && from) {
+      const patch = patchFor(from, to)
+      Object.assign(el, patch, { data: { ...el.data, ...patch.data }, updated_at: now })
+      continue
+    }
     S.elements.set(c.element_id, {
       created_at: now, seq: null, ...el, updated_at: now,
-      element_id: c.element_id, deleted: false, ...JSON.parse(JSON.stringify(to)),
+      element_id: c.element_id, deleted: false, ...structuredClone(to),
     })
   }
-  const sel = selectedLive().map(eid => S.elements.get(eid)).find(canFill)
-  if (sel) showFill(getFill(sel))   // keep the Fill control in step, e.g. after undo
   renderAll(); drawSelectionOverlay()
 }
 
 async function commitChanges(changes, from, to) {
   applyChanges(changes, to)
-  const evs = changes.map(c => {
+  await postEvents(changes.map(c => {
     const { element_id } = c
     if (!c[to])   return { type: 'element.delete', payload: { element_id } }
     if (!c[from]) return { type: 'element.create', payload: { element_id, ...c[to] } }
-    return { type: 'element.update', payload: { element_id, z_index: c[to].z_index, data: c[to].data } }
-  })
-  await postEvents(evs)
+    return { type: 'element.update', payload: { element_id, ...patchFor(c[from], c[to]) } }
+  }))
+}
+
+// A slider drag or a run of arrow keys shows at once but is saved as one change when it ends
+let pending = null   // { key, commit, timer }
+
+function finishEdit() {
+  const p = pending
+  pending = null
+  if (p) { clearTimeout(p.timer); p.commit() }
 }
 
 // ─── Chat ─────────────────────────────────────────────────────────────────────
@@ -1304,6 +1726,7 @@ let loads = 0   // only the newest request to open a board counts
 
 async function loadBoard(ref) {
   const load = ++loads
+  finishEdit()
   $('home-err').textContent = ''
   try {
     // Fetch everything first, so the current board stays usable until the new one is ready
@@ -1312,6 +1735,7 @@ async function loadBoard(ref) {
     const snap = await apiFetch('GET', `/whiteboards/${wb.id}/snapshot`)
     if (load !== loads) return
 
+    finishEdit()
     $('text-in').blur()   // saves unfinished text to the board it was typed on
     cancelGesture()
     const switched = S.boardId !== wb.id
@@ -1322,7 +1746,7 @@ async function loadBoard(ref) {
     S.lastSeq = snap.seq
     if (switched) showDrawing()
 
-    renderBg(); renderAll()
+    viewChanged()
     chat.log = readChat(wb.id); renderChat()
     const url = '#' + encodeURIComponent(wb.slug)
     if (location.hash !== url) history[hashRef() === ref ? 'replaceState' : 'pushState'](null, '', url)
@@ -1341,14 +1765,13 @@ async function loadBoard(ref) {
 // Start at the top left as usual, unless the drawing is somewhere else
 function showDrawing() {
   S.cam = { x: 0, y: 0, scale: 1 }
-  updateZoomLbl()
-  const boxes = [...S.elements.values()].filter(el => !el.deleted).map(elBounds).filter(Boolean)
-  const inView = b => b.x < cvArea.offsetWidth && b.y < cvArea.offsetHeight && b.x + b.w > 0 && b.y + b.h > 0
-  if (boxes.length && !boxes.some(inView)) fitAll(1)
+  const boxes = liveEls().map(elBounds).filter(Boolean)
+  if (boxes.length && !boxes.some(b => inView(b))) fitAll(1)
 }
 
 function leaveBoard(reason) {
   S.ws = null
+  clearTimeout(pending?.timer); pending = null
   S.boardId = S.boardTitle = S.slug = null; S.owned = false
   S.elements.clear(); S.undoStack = []; S.redoStack = []; S.selected.clear()
   $('cursors').replaceChildren()
@@ -1373,6 +1796,7 @@ function setBoardTitle(title) {
 // Replaces a name with a text box until Enter, Esc or a click elsewhere
 function editTitle(label, title, save) {
   const input = make('input', 'modal-in title-edit')
+  const returnFocus = document.activeElement !== document.body   // not after a mouse click: Space should move the board
   input.value = title; input.maxLength = 200
   input.setAttribute('aria-label', 'Board name')
   let done = false
@@ -1381,7 +1805,7 @@ function editTitle(label, title, save) {
     done = true
     const next = input.value.trim()
     input.replaceWith(label)
-    if (refocus) label.focus()
+    if (refocus && returnFocus) label.focus()
     if (keep && next && next !== title) save(next)
   }
   input.addEventListener('keydown', e => {
@@ -1400,12 +1824,13 @@ const home = { scope: 'mine', page: 1, loads: 0, timer: null }
 const PREVIEW_SIDE = 480
 
 function openHome(err = '') {
+  finishEdit(); closePopups()
   $('home-err').textContent = err
   $('home-back').hidden = !S.boardId
   if (!$('home').hidden) return
   $('home').hidden = false
   document.body.classList.add('at-home')
-  for (const id of ['sb', 'cv', 'chat']) $(id).inert = true
+  for (const id of ['cv', 'chat']) $(id).inert = true
   $('home-search').value = ''; $('home-link').hidden = true
   if (!matchMedia('(pointer: coarse)').matches) $('home-search').focus()   // would open a phone's keyboard
   $('home-list').replaceChildren()
@@ -1416,7 +1841,7 @@ function closeHome() {
   home.loads++
   $('home').hidden = true
   document.body.classList.remove('at-home')
-  for (const id of ['sb', 'cv', 'chat']) $(id).inert = false
+  for (const id of ['cv', 'chat']) $(id).inert = false
 }
 
 async function loadHome(page = 1) {
@@ -1607,23 +2032,14 @@ function initShare() {
 
 // ─── Fit to screen ────────────────────────────────────────────────────────────
 function fitAll(maxScale = 4) {
-  const els = [...S.elements.values()].filter(e => !e.deleted)
-  if (!els.length) { S.cam = { x: 0, y: 0, scale: 1 }; renderBg(); renderAll(); updateZoomLbl(); return }
-
-  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity
-  for (const el of els) {
-    const d = el.data
-    if (d.points) for (const [x,y] of d.points) { minX=Math.min(minX,x); maxX=Math.max(maxX,x); minY=Math.min(minY,y); maxY=Math.max(maxY,y) }
-    else if ('x' in d && 'w' in d) { minX=Math.min(minX,d.x); maxX=Math.max(maxX,d.x+(d.w||0)); minY=Math.min(minY,d.y); maxY=Math.max(maxY,d.y+(d.h||0)) }
-    else if ('x' in d) { minX=Math.min(minX,d.x); maxX=Math.max(maxX,d.x+200); minY=Math.min(minY,d.y); maxY=Math.max(maxY,d.y+50) }
+  const boxes = liveEls().map(elBounds).filter(Boolean)
+  S.cam = { x: 0, y: 0, scale: 1 }
+  if (boxes.length) {
+    const b = unionBox(boxes), [cw, ch] = viewSize(), pad = 80
+    const scale = Math.max(0.02, Math.min((cw - pad * 2) / (b.w || 100), (ch - pad * 2) / (b.h || 100), maxScale))
+    S.cam = { scale, x: cw / 2 - (b.x + b.w / 2) * scale, y: ch / 2 - (b.y + b.h / 2) * scale }
   }
-  const pad = 80
-  const cw = cvArea.offsetWidth, ch = cvArea.offsetHeight
-  const ew = maxX - minX || 100, eh = maxY - minY || 100
-  const scale = Math.min((cw - pad*2) / ew, (ch - pad*2) / eh, maxScale)
-  const cx = (minX + maxX) / 2, cy = (minY + maxY) / 2
-  S.cam = { scale, x: cw / 2 - cx * scale, y: ch / 2 - cy * scale }
-  renderBg(); renderAll(); updateZoomLbl()
+  viewChanged()
 }
 
 // ─── Export as image ──────────────────────────────────────────────────────────
@@ -1631,15 +2047,9 @@ const EXPORT_PAD = 40, EXPORT_SCALE = 2
 const EXPORT_MAX_SIDE = 8192, EXPORT_MAX_AREA = 16e6   // iOS cannot make larger canvases
 
 // elBounds, widened to cover everything that is actually painted
-function paintedBounds(ctx, el) {
+function paintedBounds(el) {
   const b = elBounds(el), d = el.data
-  if (!b) return null
-  if (el.type === 'text') {
-    const sz = d.size || 18
-    setTextFont(ctx, d)
-    b.w = Math.max(...(d.content || '').split('\n').map(line => ctx.measureText(line).width))
-    b.h += sz * 0.3   // descenders on the last line
-  } else if (d.kind === 'arrow') {
+  if (b && d.kind === 'arrow') {
     const head = Math.max(10, (d.style?.width ?? d.width ?? 2) * 4) / 2
     b.x -= head; b.y -= head; b.w += head * 2; b.h += head * 2
   }
@@ -1649,8 +2059,8 @@ function paintedBounds(ctx, el) {
 function renderExport() {
   const els = [...S.elements.values()].filter(el => !el.deleted).sort((a, b) => a.z_index - b.z_index)
   const cvs = document.createElement('canvas'), ctx = cvs.getContext('2d')
-  const visible = els.filter(el => el.data.tool !== 'eraser')   // eraser marks are just white paint
-  const boxes = (visible.length ? visible : els).map(el => paintedBounds(ctx, el)).filter(Boolean)
+  const visible = els.filter(el => !isEraserMark(el))
+  const boxes = (visible.length ? visible : els).map(paintedBounds).filter(Boolean)
   if (!boxes.length) return null
 
   const x = Math.min(...boxes.map(b => b.x)) - EXPORT_PAD
@@ -1688,6 +2098,10 @@ async function exportImage() {
 }
 
 // ─── Keyboard ─────────────────────────────────────────────────────────────────
+const isTyping = el => !!el.closest?.('textarea, select, #chat, [contenteditable], input:not([type=range], [type=color], [type=checkbox])')
+const boardHasKeys = target => S.boardId && $('home').hidden && !document.querySelector('dialog[open]') && !isTyping(target)
+const ARROWS = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }
+
 document.addEventListener('keydown', e => {
   if (e.target.closest?.('dialog')) return
   if (!$('home').hidden) {
@@ -1695,50 +2109,85 @@ document.addEventListener('keydown', e => {
     if (e.key === 'Escape' && S.boardId && !clearing) closeHome()
     return
   }
-  const inCheckbox = e.target.type === 'checkbox' && (e.ctrlKey || e.metaKey)   // undo still works there
-  if ((e.target.tagName === 'INPUT' && !inCheckbox) || e.target.tagName === 'TEXTAREA') return
-  if (e.target.closest?.('#chat')) return   // it uses the keyboard itself
-  if (e.key === ' ')        { e.preventDefault(); S.spaceDown = true; overCvs.style.cursor = 'grab'; return }
-  if ((e.key === 'Delete' || e.key === 'Backspace') && S.tool === 'select' && S.selected.size) {
+  if (!boardHasKeys(e.target)) return
+  const onControl = e.target.closest?.('button, a, input, [tabindex]')   // reached with Tab; it uses some keys itself
+  if (e.key === 'Escape') {
+    if (ptr.active) cancelGesture()
+    else if (!closePopups()) { S.selected.clear(); drawSelectionOverlay() }
+    return
+  }
+  if (e.key === ' ') {
+    if (onControl) return
     e.preventDefault()
-    deleteSelected()
+    S.spaceDown = true
+    if (!ptr.active) overCvs.style.cursor = 'grab'
     return
   }
+  if (ptr.active) return   // finish the stroke or drag first
+
   if (e.ctrlKey || e.metaKey) {
-    if (e.key === 'z' && !e.shiftKey) { e.preventDefault(); undo() }
-    if (e.key === 'z' &&  e.shiftKey) { e.preventDefault(); redo() }
-    if (e.key === 'y')                { e.preventDefault(); redo() }
-    if (e.key === 'a') {
-      e.preventDefault()
-      selectTool('select')
-      for (const el of S.elements.values()) if (!el.deleted) S.selected.add(el.element_id)
-      drawSelectionOverlay()
+    const keys = {
+      z: e.shiftKey ? redo : undo, y: redo, d: duplicate, a: selectAll,
+      '=': () => zoomCentre(1.2), '+': () => zoomCentre(1.2), '-': () => zoomCentre(1 / 1.2), 0: () => fitAll(),
     }
-    if (e.key === '=' || e.key === '+') { e.preventDefault(); const c = cvArea.offsetWidth/2, d = cvArea.offsetHeight/2; doZoom(1.2, c, d) }
-    if (e.key === '-')       { e.preventDefault(); const c = cvArea.offsetWidth/2, d = cvArea.offsetHeight/2; doZoom(1/1.2, c, d) }
-    if (e.key === '0')       { e.preventDefault(); fitAll() }
+    const run = !e.altKey && Object.hasOwn(keys, e.key.toLowerCase()) && keys[e.key.toLowerCase()]
+    if (run) { e.preventDefault(); run() }
     return
   }
+  if (e.altKey) return
+  const n = selectedLive().length
+  if (n && (e.key === 'Delete' || e.key === 'Backspace')) { e.preventDefault(); deleteSelected(); return }
+  if (n && ARROWS[e.key] && e.target.type !== 'range') {
+    e.preventDefault()
+    const [x, y] = ARROWS[e.key], step = e.shiftKey ? 10 : 1
+    nudge(x * step, y * step)
+    return
+  }
+  if (n === 1 && e.key === 'Enter' && !onControl) {
+    const el = S.elements.get(selectedLive()[0])
+    if (el.type === 'text') { e.preventDefault(); openText(el.data.x, el.data.y, el) }
+    return
+  }
+  if (e.key === ']') { arrange(true); return }
+  if (e.key === '[') { arrange(false); return }
+  if (e.key === '?') { $('keys').showModal(); return }
   const t = TOOL_KEYS[e.key.toLowerCase()]
-  if (t) selectTool(t)
+  if (t) { e.preventDefault(); selectTool(t) }   // or the letter would land in a text box
 })
-document.addEventListener('keyup', e => {
-  if (e.key === ' ') { S.spaceDown = false; overCvs.style.cursor = getCursor() }
-})
+document.addEventListener('keyup', e => { if (e.key === ' ') releaseSpace() })
+addEventListener('blur', releaseSpace)
+
+function releaseSpace() {
+  if (!S.spaceDown) return
+  S.spaceDown = false
+  if (!S.panning) overCvs.style.cursor = getCursor()
+}
+
+// After a mouse click, controls give the keyboard back to the board
+document.addEventListener('click', e => {
+  if (e.detail) e.target.closest?.('#hdr button, #cv button, #cv input:not([type=color])')?.blur()
+}, true)
 
 // ─── Tool selection ───────────────────────────────────────────────────────────
-function selectTool(t) {
-  if (t !== 'select') { S.selected.clear(); clearOver() }
-  S.tool = t
-  document.querySelectorAll('.tbtn[data-tool]').forEach(b => b.classList.toggle('active', b.dataset.tool === t))
+function selectTool(t, lock = false) {
+  finishEdit()
+  if (t !== 'select') S.selected.clear()
+  S.tool = t; S.lock = lock
   overCvs.style.cursor = getCursor()
+  drawSelectionOverlay()
+}
+
+function selectAll() {
+  selectTool('select')
+  for (const el of liveEls()) S.selected.add(el.element_id)
+  drawSelectionOverlay()
 }
 
 function getCursor() {
   if (S.spaceDown || S.tool === 'pan')    return 'grab'
   if (S.tool === 'text')                  return 'text'
   if (S.tool === 'select')                return 'default'
-  if (S.tool === 'eraser')                return 'cell'
+  if (S.tool === 'eraser')                return 'none'
   return 'crosshair'
 }
 
@@ -1748,84 +2197,197 @@ function setDot(state) {
   d.title = state === 'online' ? 'Connected' : state === 'connecting' ? 'Connecting…' : 'Disconnected'
 }
 
-function setColor(c) {
-  S.color = c
-  $('color-custom').value = c
-  document.querySelectorAll('.swatch').forEach(s => s.classList.toggle('active', s.dataset.c === c))
-}
-
-// Fill applies to new rectangles and ellipses, and to whatever is selected
+// ─── Style panel ──────────────────────────────────────────────────────────────
 function canFill(el) {
   return el.type === 'shape' ? ['rect', 'ellipse'].includes(el.data.kind)
-       : el.type === 'stroke' && el.data.tool !== 'eraser'
+       : el.type === 'stroke' && !isEraserMark(el)
 }
 
 function getFill(el) { return (el.type === 'shape' ? el.data.style?.fill : el.data.fill) || 'transparent' }
 
-function showFill(fill) {
-  S.fill = fill
-  $('fill-on').checked = fill !== 'transparent'
-  if (/^#[0-9a-f]{6}$/i.test(fill)) $('fill-color').value = fill
+const styled = () => selectedLive().map(eid => S.elements.get(eid)).filter(el => geomBox(el) && !isEraserMark(el))
+
+function canStyle(el, key) {
+  if (key === 'fill') return canFill(el)
+  if (key === 'textSize') return el.type === 'text'
+  return key === 'strokeWidth' || key === 'markerWidth' ? el.type !== 'text' : true
 }
 
-function setFill(fill) {
-  showFill(fill)
-  const state = el => ({ type: el.type, z_index: el.z_index, data: JSON.parse(JSON.stringify(el.data)) })
-  const changes = selectedLive().map(eid => S.elements.get(eid))
-    .filter(el => canFill(el) && getFill(el) !== fill)
-    .map(el => {
-      const before = state(el), after = state(el)
-      if (el.type === 'shape') after.data.style = { ...after.data.style, fill }
-      else after.data.fill = fill
-      return { element_id: el.element_id, before, after }
+function getStyle(el, key) {
+  const d = el.data
+  if (key === 'fill') return getFill(el)
+  if (key === 'color') return d.style?.stroke ?? d.color ?? '#1e1e1e'
+  if (key === 'opacity') return d.opacity ?? 1
+  return key === 'textSize' ? d.size || 18 : d.style?.width ?? d.width ?? 2
+}
+
+function withStyle(el, key, v) {
+  const d = el.data, shape = el.type === 'shape'
+  if (key === 'fill')  return shape ? { ...d, style: { ...d.style, fill: v } } : { ...d, fill: v }
+  if (key === 'color') return shape ? { ...d, color: v, style: { ...d.style, stroke: v } } : { ...d, color: v }
+  if (key === 'opacity')  return { ...d, opacity: v }
+  if (key === 'textSize') return { ...d, size: v }
+  return shape ? { ...d, style: { ...d.style, width: v } } : { ...d, width: v }
+}
+
+// The controls that apply now, as [names, first selected element or null]
+function currentProps() {
+  const els = styled()
+  if (!els.length) return [S.selected.size ? [] : TOOL_PROPS[S.tool], null]
+  const line = els.find(el => el.type !== 'text')
+  const size = !line ? 'textSize' : line.data.tool === 'marker' ? 'markerWidth' : 'strokeWidth'
+  return [['color', ...(els.some(canFill) ? ['fill'] : []), size, 'opacity'], els]
+}
+
+// Restyles the selection, and whatever is drawn next
+function setStyle(key, value) {
+  const els = styled().filter(el => canStyle(el, key))
+  if (key !== 'opacity' || els[0]?.data.tool !== 'marker') S[key] = value
+  if (pending?.key !== key) {
+    finishEdit()
+    const orig = new Map(els.map(el => [el.element_id, elState(el)]))
+    pending = { key, commit: () => record(changedSince(orig)) }
+  }
+  for (const el of els) el.data = withStyle(el, key, value)
+  renderAll(); drawSelectionOverlay()
+}
+
+let sizeKey = 'strokeWidth', uiState = ''
+
+// Makes every control match the tool, the selection and the history
+function syncUI() {
+  const n = selectedLive().length
+  const [props, els] = currentProps()
+  const value = key => {
+    const el = els?.find(el => canStyle(el, key))
+    return el ? getStyle(el, key) : S[key]
+  }
+  const size = props.find(p => SIZE_RANGE[p])
+  const state = {
+    n, props, tool: S.tool, lock: S.lock, undo: !!S.undoStack.length, redo: !!S.redoStack.length,
+    color: String(value('color')).toLowerCase(), fill: String(value('fill')).toLowerCase(),
+    size: size && value(size), opacity: value('opacity'),
+  }
+  const key = JSON.stringify(state)
+  if (key === uiState) return
+  uiState = key
+
+  for (const b of document.querySelectorAll('[data-tool]')) {
+    b.setAttribute('aria-pressed', b.dataset.tool === S.tool)
+    b.classList.toggle('locked', S.lock && b.dataset.tool === S.tool)
+  }
+  const shape = SHAPES.includes(S.tool)
+  if (shape || !$('btn-shapes').firstChild)
+    $('btn-shapes').replaceChildren(document.querySelector(`[data-tool=${shape ? S.tool : 'rect'}] svg`).cloneNode(true))
+  $('btn-shapes').setAttribute('aria-pressed', shape)
+  $('btn-undo').disabled = !state.undo; $('btn-redo').disabled = !state.redo
+
+  $('sel-bar').hidden = !n
+  $('btn-delete-lbl').textContent = n > 1 ? `Delete ${n} items` : 'Delete'
+
+  $('props').hidden = $('btn-style').disabled = !props.length
+  $('p-color').hidden = !props.includes('color')
+  $('p-fill').hidden = !props.includes('fill')
+  $('p-opacity').hidden = !props.includes('opacity')
+  $('p-size').hidden = !size
+  showSwatches('palette', state.color); showSwatches('fill-palette', state.fill)
+  $('style-dot').style.background = state.color
+  $('op-slider').value = Math.round(state.opacity * 100)
+  $('op-val').textContent = Math.round(state.opacity * 100) + '%'
+  if (size) {
+    sizeKey = size
+    const slider = $('w-slider')
+    ;[slider.min, slider.max] = SIZE_RANGE[size]
+    slider.value = state.size
+    $('w-val').textContent = Math.round(state.size)
+    $('w-lbl').textContent = size === 'textSize' ? 'Text size' : 'Size'
+  }
+}
+
+function showSwatches(id, color) {
+  let known = false
+  for (const b of $(id).querySelectorAll('button')) {
+    known ||= b.dataset.c === color
+    b.setAttribute('aria-pressed', b.dataset.c === color)
+  }
+  const custom = $(id).querySelector('.custom')
+  custom.classList.toggle('active', !known)
+  if (/^#[0-9a-f]{6}$/.test(color)) custom.firstChild.value = color
+}
+
+function addSwatches(id, colors, key, inputId) {
+  for (const [c, name] of Object.entries(colors)) {
+    const b = make('button', c === 'transparent' ? 'swatch none' : 'swatch')
+    if (c !== 'transparent') b.style.background = c
+    b.dataset.c = c; b.title = name; b.setAttribute('aria-label', name)
+    b.addEventListener('click', () => { setStyle(key, c); finishEdit() })
+    $(id).append(b)
+  }
+  const label = make('label', 'swatch custom'), input = make('input')
+  input.type = 'color'; input.id = inputId
+  label.title = 'Custom colour'; input.setAttribute('aria-label', 'Custom colour')
+  input.addEventListener('input', () => setStyle(key, input.value))
+  input.addEventListener('change', () => { setStyle(key, input.value); finishEdit(); input.blur() })
+  label.append(input)
+  $(id).append(label)
+}
+
+// On small screens, shapes and style open above the toolbar
+function closePopups(except) {
+  let closed = false
+  for (const [panel, btn] of [['shapes', 'btn-shapes'], ['props', 'btn-style']]) {
+    if (panel === except || !$(panel).classList.contains('open')) continue
+    $(panel).classList.remove('open'); $(btn).setAttribute('aria-expanded', false)
+    closed = true
+  }
+  return closed
+}
+
+function initTools() {
+  addSwatches('palette', PALETTE_COLORS, 'color', 'color-custom')
+  addSwatches('fill-palette', FILL_COLORS, 'fill', 'fill-color')
+  for (const b of document.querySelectorAll('[data-tool]')) {
+    b.addEventListener('click', () => { selectTool(b.dataset.tool); closePopups() })
+    if (SHAPES.includes(b.dataset.tool) || b.dataset.tool === 'text')
+      b.addEventListener('dblclick', () => selectTool(b.dataset.tool, true))
+  }
+  for (const [panel, btn] of [['shapes', 'btn-shapes'], ['props', 'btn-style']])
+    $(btn).addEventListener('click', () => {
+      closePopups(panel)
+      $(btn).setAttribute('aria-expanded', $(panel).classList.toggle('open'))
     })
-  if (!changes.length) return
-  pushAction({ type: 'change', changes })
-  commitChanges(changes, 'before', 'after')
+
+  $('w-slider').addEventListener('input', e => setStyle(sizeKey, +e.target.value))
+  $('op-slider').addEventListener('input', e => setStyle('opacity', +e.target.value / 100))
+  for (const id of ['w-slider', 'op-slider']) $(id).addEventListener('change', finishEdit)
+
+  const buttons = {
+    'btn-zoom-in': () => zoomCentre(1.2), 'btn-zoom-out': () => zoomCentre(1 / 1.2), 'zoom-lbl': () => zoomCentre(1 / S.cam.scale),
+    'btn-fit': () => fitAll(), 'btn-back': () => fitAll(1), 'btn-undo': undo, 'btn-redo': redo, 'btn-keys': () => $('keys').showModal(),
+    'btn-dup': duplicate, 'btn-front': () => arrange(true), 'btn-rear': () => arrange(false), 'btn-delete': deleteSelected,
+  }
+  for (const [id, run] of Object.entries(buttons)) $(id).addEventListener('click', run)
 }
 
 // ─── Canvas resize ────────────────────────────────────────────────────────────
 function resizeCvs() {
-  const w = cvArea.offsetWidth, h = cvArea.offsetHeight
-  for (const c of [bgCvs, mainCvs, overCvs]) { c.width = w; c.height = h }
-  renderBg(); renderAll(); drawSelectionOverlay()
+  const [w, h] = viewSize()
+  dpr = Math.min(devicePixelRatio || 1, 3)
+  for (const c of [bgCvs, mainCvs, overCvs]) { c.width = Math.round(w * dpr); c.height = Math.round(h * dpr) }
+  viewChanged()
 }
 const ro = new ResizeObserver(resizeCvs)
 ro.observe(cvArea)
+function watchDensity() {   // changes when the window moves to another screen
+  matchMedia(`(resolution: ${devicePixelRatio}dppx)`).addEventListener('change', () => { resizeCvs(); watchDensity() }, { once: true })
+}
+watchDensity()
 
 // ─── Init ─────────────────────────────────────────────────────────────────────
 async function init() {
+  initTools()
+  initClipboard()
   resizeCvs()
-
-  // Build colour palette
-  const pal = $('palette')
-  for (const c of PALETTE_COLORS) {
-    const sw = document.createElement('div')
-    sw.className = 'swatch' + (c === S.color ? ' active' : '')
-    sw.style.background = c; sw.dataset.c = c
-    sw.addEventListener('click', () => setColor(c))
-    pal.appendChild(sw)
-  }
-
-  // Tool buttons
-  document.querySelectorAll('.tbtn[data-tool]').forEach(b => b.addEventListener('click', () => selectTool(b.dataset.tool)))
-
-  // Props
-  const ws = $('w-slider')
-  ws.addEventListener('input', () => { S.strokeWidth = +ws.value; $('w-val').textContent = ws.value })
-  const os = $('op-slider')
-  os.addEventListener('input', () => { S.opacity = +os.value / 100; $('op-val').textContent = os.value + '%' })
-  $('fill-on').addEventListener('change', e => setFill(e.target.checked ? $('fill-color').value : 'transparent'))
-  $('fill-color').addEventListener('change', e => setFill(e.target.value))   // picking a colour turns fill on
-  $('color-custom').addEventListener('input', e => setColor(e.target.value))
-
-  // Zoom
-  $('btn-zoom-in').addEventListener('click', () => doZoom(1.2, cvArea.offsetWidth/2, cvArea.offsetHeight/2))
-  $('btn-zoom-out').addEventListener('click', () => doZoom(1/1.2, cvArea.offsetWidth/2, cvArea.offsetHeight/2))
-  $('btn-fit').addEventListener('click', () => fitAll())
-  $('btn-delete').addEventListener('click', deleteSelected)
-  $('btn-undo').addEventListener('click', undo)
-  $('btn-redo').addEventListener('click', redo)
 
   initChat()
 
@@ -1835,7 +2397,7 @@ async function init() {
     saves.lost = 0; showSaveState()
   })
   addEventListener('online', () => { if (saves.timer) sendSaves() })
-  addEventListener('beforeunload', e => { if (saves.queue.length) e.preventDefault() })
+  addEventListener('beforeunload', e => { finishEdit(); if (saves.queue.length) e.preventDefault() })
 
   // Board mgmt
   $('btn-export').addEventListener('click', exportImage)

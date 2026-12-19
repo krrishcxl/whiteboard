@@ -184,20 +184,21 @@ Open `http://localhost:8000` after starting the server.
 
 | Key | Tool |
 |-----|------|
+| `V` or `S` | Select: click, or drag a box around several; drag to move, drag a handle to resize |
+| `H` / `Space+drag` | Hand: move the board |
 | `P` | Pen |
 | `M` | Marker (semi-transparent) |
-| `E` | Eraser |
-| `R` | Rectangle |
-| `O` | Ellipse |
-| `L` | Line |
-| `A` | Arrow |
-| `T` | Text |
-| `S` | Select — click to select, drag to move, `Delete` to remove |
-| `H` / `Space+drag` | Pan |
+| `E` | Eraser: rubs out the part of a pen line it touches; shapes, text and filled drawings are removed whole |
+| `R` / `O` / `L` / `A` | Rectangle, ellipse, line, arrow |
+| `T` | Text: click empty space to type, or existing text to edit it |
 
-### Fill
+After a shape or text, the tool goes back to Select. Double-click a tool to keep it on.
 
-Tick **Fill** and pick a colour to draw filled rectangles and ellipses. With something selected, it changes that item's fill instead, including pen drawings.
+The canvas has no edges. Scroll to move, pinch or `Ctrl`/`Cmd`+scroll to zoom. If nothing is in view, **Back to your drawing** appears.
+
+### Style
+
+The style panel shows what suits the current tool or selection: colour, fill, size or text size, and opacity. Changing it restyles the selection and whatever you draw next. On small screens it opens from the colour dot in the toolbar.
 
 ### Saving
 
@@ -209,38 +210,39 @@ Changes save as you make them. If the server can't be reached, a notice appears 
 
 ### Touch
 
-One finger uses the current tool. Two fingers pan and pinch to zoom. Selecting something shows a **Delete** button. With a stylus, stray finger and palm touches are ignored while you draw.
+One finger uses the current tool. Two fingers pan and pinch to zoom. Double-tap text to edit it. With a stylus, stray finger and palm touches are ignored while you draw.
 
 ### Keyboard shortcuts
 
+Press `?` on a board for this list. Use `Cmd` instead of `Ctrl` on a Mac.
+
 | Shortcut | Action |
 |----------|--------|
-| `Ctrl+Z` / `Cmd+Z` | Undo |
-| `Ctrl+Y` / `Cmd+Y` / `Ctrl+Shift+Z` | Redo |
-| `Ctrl+A` / `Cmd+A` | Select all elements |
-| `Delete` / `Backspace` | Delete selected elements |
-| `Shift+click` | Add to selection |
-| Scroll wheel | Zoom in / out |
-| `Ctrl+0` | Fit all to screen |
-| `Ctrl+` `+` / `-` | Zoom in / out |
-
-### Select tool
-
-- **Click** an element to select it; selected elements show a dashed blue outline with corner handles.
-- **Shift+click** to add to the current selection.
-- **Drag** a selected element to move it; the move is synced to all connected clients.
-- **`Delete` / `Backspace`** removes all selected elements.
-- **`Ctrl+A`** selects everything on the board.
+| `Ctrl+Z` | Undo |
+| `Ctrl+Y` / `Ctrl+Shift+Z` | Redo |
+| `Ctrl+C` / `X` / `V` | Copy, cut, paste; works between boards, and pasted plain text becomes a text item |
+| `Ctrl+D` | Duplicate |
+| `Ctrl+A` | Select all |
+| `Shift+click` | Add to or remove from the selection |
+| `Shift` while resizing | Keep proportions |
+| Arrow keys | Nudge the selection; with `Shift`, 10 times further |
+| `]` / `[` | Bring to front, send to back |
+| `Enter` / double-click | Edit the selected text |
+| `Delete` / `Backspace` | Delete the selection |
+| `Esc` | Cancel a drag, or deselect |
+| `Ctrl+0` | Fit the drawing to the screen |
+| `Ctrl+` `+` / `-` | Zoom in, out |
 
 ### Undo / Redo
 
-Undo and redo are infinite and track three action types:
+Undo and redo are infinite and track every change:
 
 | Action | Undo | Redo |
 |--------|------|------|
 | Draw (pen, shape, text) | Removes the element | Restores it |
 | Delete | Restores deleted elements | Deletes them again |
 | Move | Moves back by the same amount | Moves forward again |
+| Resize, restyle, reorder, edit text, erase, paste | Puts things back as they were | Applies the change again |
 
 All undo/redo operations are synced to the server so other connected clients see the changes immediately.
 

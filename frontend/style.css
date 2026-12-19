@@ -25,15 +25,15 @@ html, body {
   user-select: none;
   overscroll-behavior: none;
 }
-button, .swatch { touch-action: manipulation; }  /* no double-tap zoom */
+button { touch-action: manipulation; }  /* no double-tap zoom */
 
 /* ── Grid ─────────────────────────────── */
 #app {
   display: grid;
   grid-template:
-    "hdr hdr hdr"  46px
-    "sb  cv  chat" minmax(0, 1fr)
-    / 168px minmax(0, 1fr) auto;
+    "hdr hdr"  46px
+    "cv  chat" minmax(0, 1fr)
+    / minmax(0, 1fr) auto;
   height: 100vh;
   height: 100dvh;
 }
@@ -86,159 +86,126 @@ button, .swatch { touch-action: manipulation; }  /* no double-tap zoom */
 .conn-dot.connecting  { background: #fb8c00; animation: blink .9s infinite; }
 @keyframes blink { 0%,100%{opacity:1} 50%{opacity:.3} }
 
-/* ── Sidebar ──────────────────────────── */
-#sb {
-  grid-area: sb;
+/* ── Floating bars over the canvas ────── */
+.bar {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 5px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--panel);
+  box-shadow: var(--shadow);
+  cursor: default;
+}
+.bar[hidden], .prop[hidden], #btn-back[hidden] { display: none; }
+#dock {
+  position: absolute;
+  inset: auto 0 14px;
+  z-index: 5;
   display: flex;
   flex-direction: column;
   align-items: center;
-  padding: 8px 0 12px;
-  gap: 0;
-  background: var(--panel);
-  border-right: 1px solid var(--border);
-  overflow-y: auto;
-  overflow-x: hidden;
+  gap: 8px;
+  pointer-events: none;
 }
-#sb::-webkit-scrollbar { width: 4px; }
-#sb::-webkit-scrollbar-thumb { background: var(--border); border-radius: 2px; }
-
-.tool-group {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 3px;
-  padding: 3px 8px;
-  width: 100%;
-}
-
-/* Some groups with only 1 or odd tools span full */
-.tool-group .tbtn:only-child,
-.tbtn-full { grid-column: 1 / -1; }
+#dock > * { pointer-events: auto; }
 
 .tbtn {
+  position: relative;
   display: flex;
   align-items: center;
   justify-content: center;
+  gap: 6px;
+  flex-shrink: 0;
+  min-width: 38px;
   height: 38px;
+  padding: 0;
   border: none;
-  background: transparent;
-  border-radius: var(--radius);
-  cursor: pointer;
+  border-radius: 8px;
+  background: none;
   color: var(--text);
-  transition: background .13s, color .13s;
-  padding: 0;
-}
-.tbtn svg { width: 18px; height: 18px; }
-.tbtn:hover  { background: var(--accent-bg); color: var(--accent); }
-.tbtn.active { background: var(--accent);    color: #fff; }
-.tbtn.active svg { stroke: #fff; }
-.tbtn-text { font-weight: 800; font-size: 20px; }
-
-.tsep {
-  width: calc(100% - 20px);
-  height: 1px;
-  background: var(--border);
-  margin: 5px auto;
-  flex-shrink: 0;
-}
-
-/* ── Colour palette ───────────────────── */
-#palette {
-  display: grid;
-  grid-template-columns: repeat(5, 1fr);
-  gap: 4px;
-  padding: 4px 10px;
-  width: 100%;
-}
-.swatch {
-  aspect-ratio: 1;
-  border-radius: 5px;
-  cursor: pointer;
-  border: 2px solid transparent;
-  transition: transform .1s, border-color .1s;
-}
-.swatch:hover  { transform: scale(1.12); }
-.swatch.active { border-color: var(--accent); }
-
-#color-custom {
-  width: 36px; height: 28px;
-  border: 1px solid var(--border);
-  border-radius: 5px;
-  cursor: pointer;
-  padding: 0;
-  background: none;
-  margin: 2px auto 4px;
-  display: block;
-}
-
-.fill-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  width: 100%;
-  padding: 2px 10px 4px;
-}
-.fill-row label { display: flex; align-items: center; gap: 6px; font-size: 12px; cursor: pointer; }
-.fill-row input[type=checkbox] { width: 16px; height: 16px; accent-color: var(--accent); }
-#fill-color {
-  width: 36px; height: 28px;
-  border: 1px solid var(--border);
-  border-radius: 5px;
-  padding: 0;
-  background: none;
+  font: inherit;
   cursor: pointer;
 }
+.tbtn svg { width: 20px; height: 20px; stroke-width: 1.8; }
+.tbtn:disabled { opacity: .3; cursor: default; }
+.tbtn[aria-pressed=true], .tbtn[aria-expanded=true] { background: var(--accent-bg); color: var(--accent-hover); }
+.tbtn.locked { box-shadow: inset 0 0 0 2px var(--accent); }
+.tbtn.danger { padding: 0 12px 0 8px; color: #c62828; }
+.tbtn:focus-visible, .swatch:focus-visible, .swatch:focus-within { outline: 2px solid var(--accent); outline-offset: 1px; }
+.tsep { flex-shrink: 0; width: 1px; height: 24px; margin: 0 4px; background: var(--border); }
+#shapes { display: contents; }
+#btn-shapes, #btn-style, .tsep:has(+ #btn-style) { display: none; }
 
-/* ── Property rows ────────────────────── */
-.prop-row {
-  width: 100%;
-  padding: 2px 10px;
-  display: flex;
+#view-bar { position: absolute; left: 14px; bottom: 14px; z-index: 5; }
+#view-bar .tbtn { min-width: 32px; height: 32px; }
+#view-bar svg { width: 17px; height: 17px; }
+#view-bar #zoom-lbl { min-width: 46px; font-size: 12px; font-variant-numeric: tabular-nums; }
+#view-bar .help { font-size: 14px; font-weight: 600; }
+
+/* Names and keys, shown while pointing at a button */
+@media (hover: hover) {
+  .tbtn:enabled:hover { background: var(--accent-bg); }
+  .tbtn[data-tip]:hover::after {
+    content: attr(data-tip);
+    position: absolute;
+    bottom: calc(100% + 10px);
+    left: 50%;
+    transform: translateX(-50%);
+    z-index: 1;
+    padding: 4px 8px;
+    border-radius: 6px;
+    background: #24243a;
+    color: #fff;
+    font-size: 12px;
+    font-weight: 400;
+    white-space: nowrap;
+    pointer-events: none;
+  }
+  .tbtn[data-key]:hover::after { content: attr(data-tip) "   " attr(data-key); white-space: pre; }
+  #btn-undo:hover::after { left: 0; transform: none; }
+}
+
+/* ── Style panel: only what suits the tool or selection ── */
+#props {
+  position: absolute;
+  left: 14px;
+  bottom: 70px;
   flex-direction: column;
-  gap: 2px;
+  align-items: stretch;
+  gap: 12px;
+  width: 204px;
+  padding: 12px;
 }
-.prop-row label {
-  font-size: 10px;
-  color: var(--text-muted);
-  display: flex;
-  justify-content: space-between;
-}
-.prop-row label span { font-weight: 600; color: var(--text); }
-.prop-row input[type=range] {
-  width: 100%;
-  height: 4px;
-  accent-color: var(--accent);
+.prop { display: block; }
+.prop-lbl { display: flex; justify-content: space-between; margin-bottom: 6px; font-size: 12px; color: var(--text-muted); }
+.prop-lbl b { font-weight: 600; color: var(--text); }
+.prop input[type=range] { display: block; width: 100%; height: 18px; accent-color: var(--accent); cursor: pointer; }
+.swatches { display: grid; grid-template-columns: repeat(6, 1fr); gap: 6px; }
+.swatch {
+  position: relative;
+  aspect-ratio: 1;
+  padding: 0;
+  border: 1px solid rgba(0,0,0,.18);
+  border-radius: 6px;
   cursor: pointer;
 }
+.swatch[aria-pressed=true], .swatch.active { box-shadow: 0 0 0 2px var(--panel), 0 0 0 4px var(--accent); }
+.swatch.none { background: linear-gradient(to top right, #fff 46%, #e03131 46% 54%, #fff 54%); }
+.swatch.custom { background: conic-gradient(#f03e3e, #fcc419, #40c057, #22b8cf, #4c6ef5, #be4bdb, #f03e3e); }
+.swatch.custom input { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer; }
 
-/* ── Zoom controls ────────────────────── */
-.zoom-row {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 4px;
-  padding: 2px 8px;
-  width: 100%;
-}
-.zbtn {
-  width: 24px; height: 24px;
-  border: 1px solid var(--border);
-  background: var(--panel);
-  border-radius: 5px;
-  cursor: pointer;
-  font-size: 16px;
-  line-height: 1;
-  display: flex; align-items: center; justify-content: center;
-  color: var(--text);
-  transition: background .13s;
-  flex-shrink: 0;
-}
-.zbtn:hover { background: var(--accent-bg); color: var(--accent); }
-#zoom-lbl { font-size: 11px; color: var(--text-muted); min-width: 38px; text-align: center; }
-.btn-fit {
-  width: calc(100% - 20px);
-  margin: 3px 10px 0;
-  padding: 4px;
-  font-size: 11px;
+#btn-back {
+  position: absolute;
+  top: 64px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 5;
+  padding: 9px 16px;
+  border-radius: 20px;
+  font-size: 13px;
+  box-shadow: var(--shadow);
 }
 
 /* ── Generic buttons ──────────────────── */
@@ -265,8 +232,9 @@ button, .swatch { touch-action: manipulation; }  /* no double-tap zoom */
   grid-area: cv;
   position: relative;
   overflow: hidden;
-  background: #f0f0f0;
+  background: #fff;
   cursor: crosshair;
+  container-type: size;
 }
 #cv-bg, #cv-main, #cv-over {
   position: absolute;
@@ -286,19 +254,19 @@ button, .swatch { touch-action: manipulation; }  /* no double-tap zoom */
   pointer-events: all;
 }
 #text-in {
+  display: block;
+  min-width: 40px;
+  padding: 3px 6px;
   border: 2px dashed var(--accent);
+  border-radius: 4px;
   background: rgba(255,255,255,.88);
   outline: none;
-  resize: both;
+  resize: none;
+  line-height: 1.35;
+  white-space: pre;
+  overflow: hidden;
   -webkit-user-select: text;
   user-select: text;
-  min-width: 100px;
-  min-height: 28px;
-  padding: 3px 6px;
-  font-family: inherit;
-  border-radius: 4px;
-  box-shadow: var(--shadow);
-  overflow: hidden;
 }
 
 /* Shown while changes are not reaching the server */
@@ -322,34 +290,6 @@ button, .swatch { touch-action: manipulation; }  /* no double-tap zoom */
 }
 #save-bar[hidden] { display: none; }
 #save-bar.error   { border-color: #e53935; background: #fdecea; }
-
-/* Delete button for the current selection (touch screens only) */
-#btn-delete {
-  display: none;
-  position: absolute;
-  left: 50%;
-  bottom: 14px;
-  transform: translateX(-50%);
-  z-index: 5;
-  align-items: center;
-  gap: 6px;
-  height: 44px;
-  padding: 0 18px;
-  border: none;
-  border-radius: 22px;
-  background: #c62828;
-  color: #fff;
-  font: inherit;
-  font-size: 14px;
-  font-weight: 600;
-  white-space: nowrap;
-  box-shadow: var(--shadow);
-  cursor: pointer;
-}
-#btn-delete svg { width: 17px; height: 17px; }
-@media (max-width: 768px), (pointer: coarse) {
-  #btn-delete:not([hidden]) { display: flex; }
-}
 
 /* Remote cursors */
 #cursors {
@@ -382,6 +322,28 @@ button, .swatch { touch-action: manipulation; }  /* no double-tap zoom */
   white-space: nowrap;
   box-shadow: 0 1px 3px rgba(0,0,0,.2);
 }
+
+/* Not enough width to keep the zoom bar beside the tools */
+@container (max-width: 1040px) {
+  #view-bar { top: 12px; bottom: auto; }
+  #view-bar .tbtn[data-tip]:hover::after { top: calc(100% + 10px); bottom: auto; }
+}
+/* Phones: shapes and style open from the toolbar */
+@container (max-width: 760px) or (max-height: 520px) {
+  #dock { bottom: max(10px, env(safe-area-inset-bottom)); }
+  #tools .tbtn { min-width: 42px; height: 42px; }
+  #view-bar .tbtn { min-width: 38px; height: 38px; }
+  #view-bar .zoom, #view-bar .help, #tools > [data-tool=pan], #tools > .tsep { display: none; }
+  #btn-shapes, #btn-style { display: flex; }
+  #shapes { display: none; }
+  #shapes.open { display: flex; position: absolute; bottom: 100%; margin-bottom: 8px; left: 50%; transform: translateX(-50%); }
+  #props { position: static; display: none; width: min(340px, calc(100% - 24px)); max-height: calc(100cqh - 140px); overflow-y: auto; }
+  #props.open:not([hidden]) { display: flex; }
+  #props.open:not([hidden]) + #sel-bar { display: none; }  /* room for one at a time */
+  .swatches { gap: 10px; }
+  .prop input[type=range] { height: 30px; }
+}
+#style-dot { width: 22px; height: 22px; border-radius: 50%; border: 1px solid rgba(0,0,0,.2); }
 
 /* ── Chat panel ───────────────────────── */
 #chat {
@@ -597,6 +559,8 @@ button, .swatch { touch-action: manipulation; }  /* no double-tap zoom */
 .provider-btn svg { width: 18px; height: 18px; flex-shrink: 0; }
 .login-or  { margin: 2px 0 10px; text-align: center; font-size: 12px; color: var(--text-muted); }
 .login-or[hidden] { display: none; }
+#keys dl { display: grid; grid-template-columns: auto auto; gap: 7px 16px; max-height: 60vh; overflow-y: auto; font-size: 13px; }
+#keys dd { text-align: right; color: var(--text-muted); }
 .dlg-row   { display: flex; justify-content: flex-end; gap: 8px; margin-top: 14px; }
 .form-err  { color: #c62828; font-size: 12px; margin: 6px 0 10px; }
 .form-ok   { color: #2e7d32; font-size: 12px; margin: 6px 0 10px; }
@@ -621,7 +585,6 @@ button, .swatch { touch-action: manipulation; }  /* no double-tap zoom */
   #app {
     grid-template:
       "hdr"  46px
-      "sb"   auto
       "cv"   minmax(0, 1fr)
       "chat" auto
       / minmax(0, 1fr);
@@ -635,28 +598,6 @@ button, .swatch { touch-action: manipulation; }  /* no double-tap zoom */
   .card-pic  { height: 110px; }
   .card-edit { width: 40px; height: 40px; padding: 12px; }
   .board-title { max-width: 32vw; }
-
-  #sb {
-    flex-direction: row;
-    gap: 6px;
-    padding: 4px 8px;
-    border-right: none;
-    border-bottom: 1px solid var(--border);
-    overflow-x: auto;
-    overflow-y: hidden;
-  }
-  #sb::-webkit-scrollbar { height: 3px; }
-  #sb > * { flex-shrink: 0; }
-  #sb .tool-group, #sb #palette { display: flex; width: auto; padding: 0; }
-  #sb .tbtn   { width: 40px; height: 40px; }
-  #sb .swatch { width: 28px; height: 28px; }
-  #sb .tsep   { width: 1px; height: 26px; margin: 0; }
-  #sb .prop-row { width: 96px; padding: 0; }
-  #sb .zoom-row { width: auto; padding: 0; }
-  #sb .fill-row { width: auto; padding: 0; gap: 8px; }
-  #sb .fill-row label { min-height: 40px; }
-  #sb .btn-fit  { width: auto; margin: 0; padding: 6px 10px; }
-  #sb #color-custom { margin: 0; }
 
   #chat {
     width: auto;
