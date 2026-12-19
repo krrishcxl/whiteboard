@@ -9,6 +9,7 @@ from .database import init_db
 from .routers import auth as auth_router
 from .routers import draw as draw_router
 from .routers import events as ev_router
+from .routers import export as export_router
 from .routers import whiteboards as wb_router
 from .routers import ws as ws_router
 
@@ -44,6 +45,7 @@ app.include_router(auth_router.router, prefix=_PREFIX)
 app.include_router(wb_router.router, prefix=_PREFIX)
 app.include_router(ev_router.router, prefix=_PREFIX)
 app.include_router(draw_router.router, prefix=_PREFIX)
+app.include_router(export_router.router, prefix=_PREFIX)
 app.include_router(ws_router.router, prefix=_PREFIX)
 
 

@@ -118,6 +118,10 @@ Open `http://localhost:8000` after starting the server.
 
 Tick **Fill** and pick a colour to draw filled rectangles and ellipses. With something selected, it changes that item's fill instead, including pen drawings.
 
+### Export
+
+**Export** in the top bar downloads the whole board as a PNG on a white background, including anything off screen. It renders at 2x size, or smaller for very large boards.
+
 ### Touch
 
 One finger uses the current tool. Two fingers pan and pinch to zoom. Selecting something shows a **Delete** button. With a stylus, stray finger and palm touches are ignored while you draw.
@@ -274,6 +278,7 @@ curl -X POST http://localhost:8000/api/v1/auth/token \
 | `GET`  | `/whiteboards/:id/events`   | Event log with filtering             |
 | `POST` | `/whiteboards/:id/events`   | Append events (draw / modify canvas) |
 | `POST` | `/whiteboards/:id/draw`     | Draw from a chat `prompt` using AI   |
+| `GET`  | `/whiteboards/:id/export`   | Whole board as a PNG or SVG image    |
 
 **Event log query params:**
 
@@ -287,6 +292,17 @@ curl -X POST http://localhost:8000/api/v1/auth/token \
 | `client_id` | Filter by author                                |
 | `limit`     | Max results (default 100, max 1000)             |
 | `cursor`    | Opaque pagination cursor from previous response |
+
+### Export
+
+`GET /whiteboards/:id/export` returns the image itself, on a white background and cropped to the drawing. An empty board gives a blank image.
+
+| Param    | Description                                                                    |
+|----------|--------------------------------------------------------------------------------|
+| `format` | `png` (default) or `svg`                                                       |
+| `scale`  | PNG pixels per board unit, 0.1 to 4 (default 1); reduced for very large boards |
+
+Response headers let an agent turn a position in the image into board coordinates: `board_x = pixel_x / X-Board-Scale + X-Board-X`, and likewise for `y`. `X-Board-Seq` is the last event included.
 
 ### WebSocket
 
@@ -425,7 +441,11 @@ requests.post(f"{BASE}/whiteboards/{board_id}/events", headers=HDR, json={"event
     }
 ]})
 
-# 4. Poll for new changes
+# 4. Export an image to look at the result
+png = requests.get(f"{BASE}/whiteboards/{board_id}/export", headers=HDR)
+open("board.png", "wb").write(png.content)
+
+# 5. Poll for new changes
 changes = requests.get(f"{BASE}/whiteboards/{board_id}/events",
                        headers=HDR, params={"since_seq": last_seq}).json()
 ```
@@ -436,7 +456,7 @@ changes = requests.get(f"{BASE}/whiteboards/{board_id}/events",
 
 | Layer    | Technology                              |
 |----------|-----------------------------------------|
-| Server   | Python 3.10+, FastAPI, uvicorn          |
+| Server   | Python 3.11+, FastAPI, uvicorn, Pillow  |
 | Storage  | SQLite (WAL mode) via aiosqlite         |
 | Auth     | JWT (PyJWT, HS256)                      |
 | Frontend | Vanilla HTML / CSS / JS (no build step) |

@@ -246,6 +246,7 @@ function renderAll() {
   for (const el of sorted) renderEl(mainCtx, el)
   mainCtx.restore()
   updateDeleteBtn()
+  $('btn-export').disabled = !sorted.length
 }
 
 function clearOver() { clearCtx(overCtx, overCvs); updateDeleteBtn() }
@@ -337,10 +338,14 @@ function drawArrow(ctx, x1, y1, x2, y2, lw, color) {
   ctx.closePath(); ctx.fill()
 }
 
+function setTextFont(ctx, d) {
+  ctx.font = `${d.bold ? 'bold ' : ''}${d.italic ? 'italic ' : ''}${d.size || 18}px ${d.font || 'sans-serif'}`
+}
+
 function drawText(ctx, d) {
   if (!d.content) return
   const sz = d.size || 18
-  ctx.font      = `${d.bold ? 'bold ' : ''}${d.italic ? 'italic ' : ''}${sz}px ${d.font || 'sans-serif'}`
+  setTextFont(ctx, d)
   ctx.fillStyle = d.color || '#1e1e1e'
   const lh = sz * 1.35
   d.content.split('\n').forEach((line, i) => ctx.fillText(line, d.x, d.y + (i + 1) * lh))
@@ -1139,6 +1144,67 @@ function fitAll() {
   renderBg(); renderAll(); updateZoomLbl()
 }
 
+// ─── Export as image ──────────────────────────────────────────────────────────
+const EXPORT_PAD = 40, EXPORT_SCALE = 2
+const EXPORT_MAX_SIDE = 8192, EXPORT_MAX_AREA = 16e6   // iOS cannot make larger canvases
+
+// elBounds, widened to cover everything that is actually painted
+function paintedBounds(ctx, el) {
+  const b = elBounds(el), d = el.data
+  if (!b) return null
+  if (el.type === 'text') {
+    const sz = d.size || 18
+    setTextFont(ctx, d)
+    b.w = Math.max(...(d.content || '').split('\n').map(line => ctx.measureText(line).width))
+    b.h += sz * 0.3   // descenders on the last line
+  } else if (d.kind === 'arrow') {
+    const head = Math.max(10, (d.style?.width ?? d.width ?? 2) * 4) / 2
+    b.x -= head; b.y -= head; b.w += head * 2; b.h += head * 2
+  }
+  return b
+}
+
+function renderExport() {
+  const els = [...S.elements.values()].filter(el => !el.deleted).sort((a, b) => a.z_index - b.z_index)
+  const cvs = document.createElement('canvas'), ctx = cvs.getContext('2d')
+  const visible = els.filter(el => el.data.tool !== 'eraser')   // eraser marks are just white paint
+  const boxes = (visible.length ? visible : els).map(el => paintedBounds(ctx, el)).filter(Boolean)
+  if (!boxes.length) return null
+
+  const x = Math.min(...boxes.map(b => b.x)) - EXPORT_PAD
+  const y = Math.min(...boxes.map(b => b.y)) - EXPORT_PAD
+  const w = Math.max(...boxes.map(b => b.x + b.w)) + EXPORT_PAD - x
+  const h = Math.max(...boxes.map(b => b.y + b.h)) + EXPORT_PAD - y
+  const scale = Math.min(EXPORT_SCALE, EXPORT_MAX_SIDE / w, EXPORT_MAX_SIDE / h, Math.sqrt(EXPORT_MAX_AREA / (w * h)))
+
+  cvs.width  = Math.max(1, Math.floor(w * scale))
+  cvs.height = Math.max(1, Math.floor(h * scale))
+  ctx.fillStyle = '#ffffff'
+  ctx.fillRect(0, 0, cvs.width, cvs.height)
+  ctx.scale(scale, scale)
+  ctx.translate(-x, -y)
+  for (const el of els) renderEl(ctx, el)
+  return cvs
+}
+
+async function exportImage() {
+  const btn = $('btn-export')
+  try {
+    const cvs = renderExport()
+    const blob = cvs && await new Promise(done => cvs.toBlob(done, 'image/png'))
+    if (!blob) throw new Error('could not create the image')
+    const a = document.createElement('a')
+    a.href = URL.createObjectURL(blob)
+    a.download = ((S.boardTitle || '').replace(/[\\/:*?"<>|\x00-\x1f]+/g, ' ').trim() || 'whiteboard') + '.png'
+    a.click()
+    setTimeout(() => URL.revokeObjectURL(a.href), 60000)
+  } catch (e) {
+    console.error('export failed', e)
+    btn.textContent = 'Export failed'
+    setTimeout(() => { btn.textContent = 'Export' }, 3000)
+  }
+}
+
 // ─── Keyboard ─────────────────────────────────────────────────────────────────
 document.addEventListener('keydown', e => {
   const inCheckbox = e.target.type === 'checkbox' && (e.ctrlKey || e.metaKey)   // undo still works there
@@ -1282,6 +1348,7 @@ async function init() {
   // Board mgmt
   $('btn-new').addEventListener('click', openModal)
   $('btn-open').addEventListener('click', openModal)
+  $('btn-export').addEventListener('click', exportImage)
   $('modal-x').addEventListener('click', () => { if (S.boardId) closeModal() })
   $('modal-bg').addEventListener('click', e => { if (e.target === $('modal-bg') && S.boardId) closeModal() })
   $('modal-create').addEventListener('click', createBoard)

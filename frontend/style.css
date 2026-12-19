@@ -246,6 +246,7 @@ button, .swatch { touch-action: manipulation; }  /* no double-tap zoom */
   white-space: nowrap;
 }
 .btn:hover    { background: var(--bg); }
+.btn:disabled { opacity: .5; cursor: default; }
 .btn-primary  { background: var(--accent); color: #fff; border-color: var(--accent); }
 .btn-primary:hover { background: var(--accent-hover); }
 .btn-sm  { font-size: 11px; padding: 4px 8px; }

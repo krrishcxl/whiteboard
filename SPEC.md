@@ -412,7 +412,7 @@ API version is in the URL (`/api/v1`). Breaking changes increment the version. T
 
 - **Permissions model:** per-whiteboard ACLs (read/write/admin per user or team).
 - **Undo/redo:** client-side via event reversal or server-side inverse events.
-- **Export:** `GET /whiteboards/:id/export?format=png|svg|pdf` — server renders snapshot.
+- **PDF export:** add `format=pdf` to `GET /whiteboards/:id/export` (PNG and SVG are implemented).
 - **Templates:** pre-populated starting states.
 - **AI agent registry:** named agents with per-agent rate limits and audit trail.
 - **Webhooks:** `POST` to caller URL on new events matching a filter.
