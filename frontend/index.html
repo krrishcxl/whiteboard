@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, interactive-widget=resizes-content">
   <title>Whiteboard AI</title>
-  <link rel="stylesheet" href="/static/style.css?v=4">
+  <link rel="stylesheet" href="/static/style.css?v=5">
 </head>
 <body data-chat="off">
 <div id="app">
@@ -55,6 +55,7 @@
     </div>
 
     <div id="dock">
+      <div id="view-only" class="bar">View only</div>
       <div id="props" class="bar" role="group" aria-label="Style" hidden>
         <div class="prop" id="p-color"><span class="prop-lbl">Colour</span><div class="swatches" id="palette"></div></div>
         <div class="prop" id="p-fill"><span class="prop-lbl">Fill</span><div class="swatches" id="fill-palette"></div></div>
@@ -174,18 +175,28 @@
 
 <dialog id="share" class="dlg" aria-labelledby="share-title">
   <h2 id="share-title">Share this board</h2>
-  <label>Who has access
+  <fieldset id="share-body">
+  <form id="share-add">
+    <input id="share-user" class="modal-in" placeholder="Username or email" aria-label="Username or email of someone to add" autocomplete="off" autocapitalize="none" spellcheck="false" required>
+    <select id="share-user-role" class="modal-in" aria-label="What they can do"><option value="editor">Can edit</option><option value="viewer">Can view</option></select>
+    <button class="btn btn-primary">Add</button>
+  </form>
+  <ul id="share-people"></ul>
+  <label for="share-select">Everyone else</label>
+  <div class="modal-row">
     <select id="share-select" class="modal-in">
-      <option value="private">Private</option>
+      <option value="private">No access</option>
       <option value="link-shared">Anyone with the link</option>
       <option value="public">Listed for everyone</option>
     </select>
-  </label>
+    <select id="share-role" class="modal-in" aria-label="What everyone else can do"></select>
+  </div>
   <p id="share-hint" class="modal-sub"></p>
   <div id="share-row" class="modal-row">
     <input id="share-link" class="modal-in" readonly aria-label="Link to this board">
     <button type="button" class="btn" id="share-copy">Copy link</button>
   </div>
+  </fieldset>
   <p id="share-err" class="form-err" role="alert"></p>
   <div class="dlg-row"><button type="button" class="btn btn-primary" data-close>Done</button></div>
 </dialog>
@@ -216,6 +227,6 @@
   <div class="dlg-row"><button type="button" class="btn btn-primary" data-close>Close</button></div>
 </dialog>
 
-<script src="/static/app.js?v=4"></script>
+<script src="/static/app.js?v=5"></script>
 </body>
 </html>

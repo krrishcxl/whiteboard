@@ -72,7 +72,7 @@ async def whiteboard_ws(
     # Listen before replaying, so nothing saved in between is missed
     queue = pubsub.subscribe(wb_id)
     try:
-        await _serve(websocket, wb_id, user.id, user.username, conn_id, queue)
+        await _serve(websocket, wb, user.id, user.username, conn_id, queue)
     except (WebSocketDisconnect, RuntimeError):
         pass
     finally:
@@ -80,8 +80,9 @@ async def whiteboard_ws(
 
 
 async def _serve(
-    websocket: WebSocket, wb_id: str, user_id: str, username: str, conn_id: str, queue: asyncio.Queue
+    websocket: WebSocket, wb: dict[str, Any], user_id: str, username: str, conn_id: str, queue: asyncio.Queue
 ) -> None:
+    wb_id: str = wb["id"]
     since_seq = 0
     try:
         msg = await asyncio.wait_for(websocket.receive_json(), timeout=10.0)
@@ -113,8 +114,8 @@ async def _serve(
             batch = EventsBatchIn(events=raw)
             async with _open_db() as db:
                 db.row_factory = aiosqlite.Row
-                wb = await get_whiteboard(wb_id, db, user_id)
-                await append_events(wb_id, user_id, check_events(batch.events, wb, user_id), db)
+                wb = await get_whiteboard(wb_id, db, user_id, need="editor")
+                await append_events(wb_id, user_id, await check_events(batch.events, wb, user_id, db), db)
         except ValidationError:
             await queue.put({"type": "error", "error": {"code": "INVALID_REQUEST", "message": "Invalid events."}})
         except HTTPException as exc:
@@ -138,12 +139,17 @@ async def _serve(
                 await _save(msg["events"])
 
     async def _sender() -> None:
+        access = wb["role"], wb["can_use_agent"]
         while True:
             item = await queue.get()
             if item["type"] == ACCESS_CHANGED:
-                if not await _find_board(wb_id, user_id):
+                now = await _find_board(wb_id, user_id)
+                if not now:
                     await websocket.close(code=_NO_BOARD, reason="no longer shared")
                     return
+                if access != (now["role"], now["can_use_agent"]):
+                    access = now["role"], now["can_use_agent"]
+                    await websocket.send_json({"type": "access", "role": access[0], "can_use_agent": access[1]})
             elif item["type"] == "event" and item["event"]["seq"] <= replayed:
                 continue
             elif item.get("conn") != conn_id:  # not our own cursor

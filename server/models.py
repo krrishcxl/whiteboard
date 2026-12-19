@@ -12,6 +12,10 @@ class Visibility(str, Enum):
     link_shared = "link-shared"
 
 
+# What people other than the owner can be given
+Role = Literal["viewer", "commenter", "editor"]
+
+
 class EventType(str, Enum):
     element_create = "element.create"
     element_update = "element.update"
@@ -33,6 +37,7 @@ class WhiteboardCreate(BaseModel):
     title: Title
     slug: Optional[str] = None
     visibility: Visibility = Visibility.private
+    link_role: Role = "editor"
     metadata: dict[str, Any] = {}
 
 
@@ -40,6 +45,7 @@ class WhiteboardUpdate(BaseModel):
     title: Optional[Title] = None
     slug: Optional[str] = None
     visibility: Optional[Visibility] = None
+    link_role: Optional[Role] = None
     metadata: Optional[dict[str, Any]] = None
 
 
@@ -51,7 +57,10 @@ class WhiteboardOut(BaseModel):
     updated_at: str
     owner_id: Optional[str]
     visibility: str
+    link_role: Role
     metadata: dict[str, Any]
+    role: Literal["viewer", "commenter", "editor", "owner"]  # yours
+    can_use_agent: bool
 
 
 class WhiteboardListItem(WhiteboardOut):
@@ -61,6 +70,21 @@ class WhiteboardListItem(WhiteboardOut):
 class WhiteboardListOut(BaseModel):
     data: list[WhiteboardListItem]
     pagination: dict[str, int]
+
+
+# ---------- Members ----------
+
+class MemberIn(BaseModel):
+    user: Annotated[str, Field(min_length=1, max_length=320, description="A username, or the email they sign in with")]
+    role: Role
+    can_use_agent: bool = False  # only editors can
+
+
+class MemberOut(BaseModel):
+    user_id: str
+    username: str
+    role: Role
+    can_use_agent: bool
 
 
 # ---------- Events ----------
@@ -115,6 +139,7 @@ class ImageOut(BaseModel):
 class ElementOut(BaseModel):
     element_id: str
     type: str
+    created_by: Optional[str] = None
     created_at: str
     updated_at: str
     deleted: bool

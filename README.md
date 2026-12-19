@@ -197,6 +197,23 @@ After a shape or text, the tool goes back to Select. Double-click a tool to keep
 
 The canvas has no edges. Scroll to move, pinch or `Ctrl`/`Cmd`+scroll to zoom. If nothing is in view, **Back to your drawing** appears.
 
+### Sharing and roles
+
+**Share**, shown to the owner, adds people by username or sign-in email and sets what everyone else can do.
+
+| | Viewer | Editor | Owner |
+|---|---|---|---|
+| See the board, export it | yes | yes | yes |
+| Draw, change anything, add images | | yes | yes |
+| Delete or erase their own work | | yes | yes |
+| Delete or erase other people's work | | | yes |
+| Use the agent | | if the owner allows it | yes |
+| Rename, share, manage people | | | yes |
+
+Someone with a role of their own on a board that is also shared with everyone gets the better of the two. Changes apply at once, even to boards already open. The API also accepts `commenter`, which for now allows the same as `viewer`.
+
+Nothing made by someone else can be deleted by an editor, but editors can change it, for example by moving it away. Every change stays in the event log with its author.
+
 ### Images
 
 Paste an image, drop files on the board, or press `I` to choose some. PNG, JPEG, WebP and GIF (first frame) work, up to 20 MB each; others are converted if the browser can open them. The server keeps a copy of at most 2560 pixels on the longest side, without hidden data such as a photo's location. Each board can hold 200 MB.
@@ -367,7 +384,10 @@ curl -X POST http://localhost:8000/api/v1/auth/token \
 | `POST`   | `/whiteboards`     | Create a whiteboard       |
 | `GET`    | `/whiteboards`     | List boards; `scope`, `q`, `sort`, `page` |
 | `GET`    | `/whiteboards/:id` | Get board (ID or slug)    |
-| `PATCH`  | `/whiteboards/:id` | Update title / visibility |
+| `PATCH`  | `/whiteboards/:id` | Update title, `visibility` or `link_role` (owner) |
+| `GET`    | `/whiteboards/:id/members` | People with a role of their own (owner) |
+| `PUT`    | `/whiteboards/:id/members` | Add or change one: `{"user": "kim", "role": "viewer" / "commenter" / "editor", "can_use_agent": false}` (owner) |
+| `DELETE` | `/whiteboards/:id/members/:user_id` | Remove one (owner) |
 | `DELETE` | `/whiteboards/:id` | Soft-delete a board       |
 
 ### Events & Snapshot

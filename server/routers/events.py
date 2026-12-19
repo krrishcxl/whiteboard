@@ -29,6 +29,8 @@ from ..pubsub import ACCESS_CHANGED, pubsub
 
 router = APIRouter(prefix="/whiteboards", tags=["events"])
 
+# Author of what the agent draws; its events name the person who asked as created_by
+AI_CLIENT_ID = "ai-artist"
 # cursor.move is never stored
 _EPHEMERAL: set[str] = {EventType.cursor_move.value}
 # these events don't affect the snapshot's element list
@@ -55,6 +57,11 @@ def _decode_cursor(cursor: str) -> int:
 
 # ---------- Snapshot computation ----------
 
+def _creator(client_id: str, payload: dict[str, Any]) -> Optional[str]:
+    by = payload.get("created_by") if client_id == AI_CLIENT_ID else client_id  # nobody else may claim a name
+    return by if isinstance(by, str) else None
+
+
 def _apply_events(events: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
     """Replay events into a dict of element_id → element state."""
     elements: dict[str, dict[str, Any]] = {}
@@ -70,6 +77,8 @@ def _apply_events(events: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
                 continue
             elements[eid] = {
                 "element_id": eid,
+                # Restoring or replacing something does not make it yours
+                "created_by": elements[eid]["created_by"] if eid in elements else _creator(ev["client_id"], p),
                 "type": p.get("type", "stroke"),
                 "created_at": ts,
                 "updated_at": ts,
@@ -129,18 +138,46 @@ async def load_elements(
     skip = tuple(_SNAPSHOT_SKIP | _EPHEMERAL)
     placeholders = ",".join("?" * len(skip))
     async with db.execute(
-        f"SELECT seq, type, payload, ts FROM events"
+        f"SELECT seq, type, payload, ts, client_id FROM events"
         f" WHERE whiteboard_id = ? AND type NOT IN ({placeholders})"
         f" ORDER BY seq ASC",
         (wb_id, *skip),
     ) as cur:
         rows = await cur.fetchall()
 
-    ev_dicts = [{"type": r["type"], "payload": json.loads(r["payload"]), "ts": r["ts"]} for r in rows]
+    ev_dicts = [{"type": r["type"], "payload": json.loads(r["payload"]), "ts": r["ts"], "client_id": r["client_id"]}
+                for r in rows]
     return _apply_events(ev_dicts), max((r["seq"] for r in rows), default=0)
 
 
-def check_events(events: list[EventIn], wb: dict[str, Any], client_id: str) -> list[EventIn]:
+async def _check_deletes(events: list[EventIn], wb_id: str, client_id: str, db: aiosqlite.Connection) -> None:
+    """Refuse to delete what someone else made."""
+    ids: set[str] = set()
+    for ev in events:
+        if ev.type == EventType.element_delete:
+            named = ev.payload.get("element_ids") or [ev.payload.get("element_id")]
+            if not isinstance(named, list) or not all(isinstance(i, str) for i in named):
+                raise unprocessable("Invalid element.delete event.")
+            ids.update(named)
+    todo = list(ids)
+    for start in range(0, len(todo), 500):
+        part = todo[start:start + 500]
+        creators: dict[str, Optional[str]] = {}
+        async with db.execute(
+            "SELECT client_id, payload FROM events WHERE whiteboard_id = ? AND type = 'element.create'"
+            f" AND json_extract(payload, '$.element_id') IN ({','.join('?' * len(part))}) ORDER BY seq",
+            (wb_id, *part),
+        ) as cur:
+            async for row in cur:
+                payload = json.loads(row["payload"])
+                creators.setdefault(payload["element_id"], _creator(row["client_id"], payload))
+        if any(by != client_id for by in creators.values()):
+            raise forbidden("Only the owner of the board can delete other people's work.")
+
+
+async def check_events(
+    events: list[EventIn], wb: dict[str, Any], client_id: str, db: aiosqlite.Connection
+) -> list[EventIn]:
     """Return the events that can be stored, refusing any the client may not make."""
     storable = [ev for ev in events if ev.type.value not in _EPHEMERAL]
     if not storable:
@@ -153,7 +190,9 @@ def check_events(events: list[EventIn], wb: dict[str, Any], client_id: str) -> l
                 update = WhiteboardUpdate.model_validate(ev.payload)
             except ValidationError:
                 raise unprocessable("Invalid whiteboard.update event.")
-            ev.payload = update.model_dump(mode="json", exclude_none=True, exclude={"slug"})
+            ev.payload = update.model_dump(mode="json", exclude_none=True, exclude={"slug", "link_role"})
+    if wb["role"] != "owner":
+        await _check_deletes(storable, wb["id"], client_id, db)
     return storable
 
 
@@ -326,8 +365,8 @@ async def post_events(
     client_id: str = Depends(get_current_client),
     db: aiosqlite.Connection = Depends(get_db),
 ) -> EventsBatchOut:
-    wb = await get_whiteboard(id_or_slug, db, client_id)
+    wb = await get_whiteboard(id_or_slug, db, client_id, need="editor")
     wb_id: str = wb["id"]
 
-    storable = check_events(body.events, wb, client_id)
+    storable = await check_events(body.events, wb, client_id, db)
     return EventsBatchOut(accepted=await append_events(wb_id, client_id, storable, db))

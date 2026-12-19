@@ -3,7 +3,7 @@ from collections import defaultdict
 from typing import Any
 
 
-# Internal message: a board's visibility changed, so connections must recheck access
+# Internal message: who can open a board, or what they may do, changed, so connections must recheck access
 ACCESS_CHANGED = "access.changed"
 
 

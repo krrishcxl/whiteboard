@@ -23,6 +23,7 @@ CREATE TABLE IF NOT EXISTS whiteboards (
     updated_at  TEXT NOT NULL,
     owner_id    TEXT,
     visibility  TEXT NOT NULL DEFAULT 'private',
+    link_role   TEXT NOT NULL DEFAULT 'editor',  -- what people without a role of their own may do, unless private
     metadata    TEXT NOT NULL DEFAULT '{}',
     deleted_at  TEXT
 );
@@ -60,6 +61,17 @@ CREATE TABLE IF NOT EXISTS visits (
     PRIMARY KEY (user_id, whiteboard_id)
 );
 
+-- People the owner has given a role on a board
+CREATE TABLE IF NOT EXISTS members (
+    whiteboard_id  TEXT NOT NULL,
+    user_id        TEXT NOT NULL REFERENCES users(id),
+    role           TEXT NOT NULL,
+    can_use_agent  INTEGER NOT NULL DEFAULT 0,
+    added_at       TEXT NOT NULL,
+    PRIMARY KEY (whiteboard_id, user_id)
+);
+CREATE INDEX IF NOT EXISTS idx_members_user ON members(user_id);
+
 CREATE TABLE IF NOT EXISTS events (
     id             TEXT PRIMARY KEY,
     whiteboard_id  TEXT NOT NULL,
@@ -91,6 +103,10 @@ async def init_db() -> None:
     Path(DATABASE_PATH).parent.mkdir(parents=True, exist_ok=True)
     async with aiosqlite.connect(DATABASE_PATH) as db:
         await db.executescript(_SCHEMA)
+        async with db.execute("PRAGMA table_info(whiteboards)") as cur:
+            columns = {row[1] for row in await cur.fetchall()}
+        if "link_role" not in columns:  # made before boards had roles, when everyone could edit
+            await db.execute("ALTER TABLE whiteboards ADD COLUMN link_role TEXT NOT NULL DEFAULT 'editor'")
         await db.commit()
 
 

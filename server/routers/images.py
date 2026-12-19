@@ -44,7 +44,7 @@ async def add_image(
 
     To show it, create an element of type `image` with the returned id.
     """
-    wb_id: str = (await get_whiteboard(id_or_slug, db, client_id))["id"]
+    wb_id: str = (await get_whiteboard(id_or_slug, db, client_id, need="editor"))["id"]
     body = await _read_body(request)
     async with _slots:
         try:

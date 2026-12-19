@@ -167,6 +167,12 @@ button { touch-action: manipulation; }  /* no double-tap zoom */
   #btn-undo:hover::after { left: 0; transform: none; }
 }
 
+/* People who can only view see the board and the zoom controls */
+#view-only { display: none; padding: 8px 16px; border-radius: 20px; color: var(--text-muted); }
+.read-only #view-only { display: flex; }
+.read-only :is(#tools, #props, #sel-bar, #btn-undo, #btn-redo, #btn-redo + .tsep) { display: none !important; }
+.no-agent :is(#chat, #btn-chat) { display: none !important; }
+
 /* ── Style panel: only what suits the tool or selection ── */
 #props {
   position: absolute;
@@ -566,6 +572,18 @@ button { touch-action: manipulation; }  /* no double-tap zoom */
 .login-or[hidden] { display: none; }
 #keys dl { display: grid; grid-template-columns: auto auto; gap: 7px 16px; max-height: 60vh; overflow-y: auto; font-size: 13px; }
 #keys dd { text-align: right; color: var(--text-muted); }
+#share { width: 440px; }
+#share .modal-row { margin-bottom: 8px; }
+#share select[hidden] { display: none; }
+#share-add, #share-people li { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+#share-add { margin-bottom: 12px; }
+#share-add .modal-in { flex: 1 1 130px; width: auto; min-width: 0; }
+#share-add select.modal-in, #share-people select.modal-in, #share .modal-row #share-role { flex: 0 0 auto; width: auto; }
+#share-people { max-height: 34vh; margin-bottom: 16px; overflow-y: auto; list-style: none; }
+#share-people:empty { display: none; }
+#share-people li { padding: 6px 0; border-bottom: 1px solid var(--border); }
+.share-name { flex: 1 1 100px; min-width: 0; overflow: hidden; text-overflow: ellipsis; font-size: 14px; }
+.dlg .share-agent { flex: 1 0 100%; display: flex; align-items: center; gap: 6px; margin: 0; }
 .dlg-row   { display: flex; justify-content: flex-end; gap: 8px; margin-top: 14px; }
 .form-err  { color: #c62828; font-size: 12px; margin: 6px 0 10px; }
 .form-ok   { color: #2e7d32; font-size: 12px; margin: 6px 0 10px; }

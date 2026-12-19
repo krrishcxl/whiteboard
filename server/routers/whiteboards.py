@@ -10,8 +10,8 @@ from slugify import slugify
 
 from ..auth import get_current_client
 from ..database import get_db
-from ..db_helpers import get_whiteboard, row_to_wb
-from ..errors import conflict, forbidden
+from ..db_helpers import get_whiteboard, with_access
+from ..errors import conflict
 from ..models import WhiteboardCreate, WhiteboardListItem, WhiteboardListOut, WhiteboardOut, WhiteboardUpdate
 from ..pubsub import ACCESS_CHANGED, pubsub
 
@@ -37,9 +37,9 @@ async def create_whiteboard(
 
     try:
         await db.execute(
-            "INSERT INTO whiteboards (id, slug, title, created_at, updated_at, owner_id, visibility, metadata)"
-            " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-            (wb_id, slug, body.title, now, now, client_id, body.visibility.value, json.dumps(body.metadata)),
+            "INSERT INTO whiteboards (id, slug, title, created_at, updated_at, owner_id, visibility, link_role, metadata)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (wb_id, slug, body.title, now, now, client_id, body.visibility.value, body.link_role, json.dumps(body.metadata)),
         )
         await db.commit()
     except aiosqlite.IntegrityError:
@@ -48,8 +48,8 @@ async def create_whiteboard(
     return WhiteboardOut(
         id=wb_id, slug=slug, title=body.title,
         created_at=now, updated_at=now,
-        owner_id=client_id, visibility=body.visibility.value,
-        metadata=body.metadata,
+        owner_id=client_id, visibility=body.visibility.value, link_role=body.link_role,
+        metadata=body.metadata, role="owner", can_use_agent=True,
     )
 
 
@@ -71,7 +71,7 @@ async def list_whiteboards(
     # Link-shared boards of other people are left out until you have opened the link
     mine = "w.owner_id = :user"
     shared = (
-        "w.owner_id IS NOT :user AND (w.visibility = 'public' OR (w.visibility = 'link-shared' AND EXISTS"
+        "w.owner_id IS NOT :user AND (m.role IS NOT NULL OR w.visibility = 'public' OR (w.visibility = 'link-shared' AND EXISTS"
         " (SELECT 1 FROM visits v WHERE v.user_id = :user AND v.whiteboard_id = w.id)))"
     )
     base_where = "w.deleted_at IS NULL AND " + {"mine": mine, "shared": shared, "all": f"({mine} OR {shared})"}[scope]
@@ -80,11 +80,13 @@ async def list_whiteboards(
         base_where += r" AND w.title LIKE :q ESCAPE '\'"
         params["q"] = "%" + re.sub(r"([\\%_])", r"\\\1", q.strip()) + "%"
 
-    async with db.execute(f"SELECT COUNT(*) FROM whiteboards w WHERE {base_where}", params) as cur:
+    members = " LEFT JOIN members m ON m.whiteboard_id = w.id AND m.user_id = :user"
+    async with db.execute(f"SELECT COUNT(*) FROM whiteboards w{members} WHERE {base_where}", params) as cur:
         total = (await cur.fetchone())[0]
 
     async with db.execute(
-        "SELECT w.*, u.username AS owner_name FROM whiteboards w LEFT JOIN users u ON u.id = w.owner_id"
+        "SELECT w.*, u.username AS owner_name, m.role AS member_role, m.can_use_agent AS member_agent"
+        f" FROM whiteboards w LEFT JOIN users u ON u.id = w.owner_id{members}"
         f" WHERE {base_where} ORDER BY w.{col} {direction}, w.id LIMIT :limit OFFSET :offset",
         params,
     ) as cur:
@@ -92,7 +94,7 @@ async def list_whiteboards(
 
     total_pages = max(1, (total + per_page - 1) // per_page)
     return WhiteboardListOut(
-        data=[WhiteboardListItem(**row_to_wb(r), owner_name=r["owner_name"]) for r in rows],
+        data=[WhiteboardListItem(**with_access(r, client_id), owner_name=r["owner_name"]) for r in rows],
         pagination={"page": page, "per_page": per_page, "total": total, "total_pages": total_pages},
     )
 
@@ -113,9 +115,7 @@ async def update_wb(
     client_id: str = Depends(get_current_client),
     db: aiosqlite.Connection = Depends(get_db),
 ) -> WhiteboardOut:
-    wb = await get_whiteboard(id_or_slug, db, client_id)
-    if wb["owner_id"] != client_id:
-        raise forbidden("Only the owner can update this whiteboard.")
+    wb = await get_whiteboard(id_or_slug, db, client_id, need="owner")
 
     now = datetime.now(timezone.utc).isoformat()
     cols: dict = {"updated_at": now}
@@ -125,6 +125,8 @@ async def update_wb(
         cols["slug"] = body.slug
     if body.visibility is not None:
         cols["visibility"] = body.visibility.value
+    if body.link_role is not None:
+        cols["link_role"] = body.link_role
     if body.metadata is not None:
         cols["metadata"] = json.dumps(body.metadata)
 
@@ -137,12 +139,10 @@ async def update_wb(
         await db.commit()
     except aiosqlite.IntegrityError:
         raise conflict(f"Slug '{body.slug}' is already taken.")
-    if body.visibility is not None:
+    if body.visibility is not None or body.link_role is not None:
         await pubsub.publish(wb["id"], {"type": ACCESS_CHANGED})
 
-    async with db.execute("SELECT * FROM whiteboards WHERE id = ?", (wb["id"],)) as cur:
-        row = await cur.fetchone()
-    return WhiteboardOut(**row_to_wb(row))
+    return WhiteboardOut(**await get_whiteboard(wb["id"], db, client_id))
 
 
 @router.delete("/{id_or_slug}", status_code=204)
@@ -151,9 +151,7 @@ async def delete_wb(
     client_id: str = Depends(get_current_client),
     db: aiosqlite.Connection = Depends(get_db),
 ) -> None:
-    wb = await get_whiteboard(id_or_slug, db, client_id)
-    if wb["owner_id"] != client_id:
-        raise forbidden("Only the owner can delete this whiteboard.")
+    wb = await get_whiteboard(id_or_slug, db, client_id, need="owner")
 
     now = datetime.now(timezone.utc).isoformat()
     await db.execute("UPDATE whiteboards SET deleted_at = ? WHERE id = ?", (now, wb["id"]))

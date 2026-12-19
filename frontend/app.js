@@ -33,6 +33,7 @@ const S = {
   allowSignup: false, providers: [],
   sent: new Set(),   // ids of events made in this tab
   boardId: null, boardTitle: null, slug: null, owned: false, lastSeq: 0,
+  role: null, agent: false,   // what we may do on this board
   elements: new Map(),
   cam: { x: 0, y: 0, scale: 1 },
   tool: 'pen', color: '#1e1e1e', strokeWidth: 3, markerWidth: 18, eraserWidth: 24, textSize: 20,
@@ -51,7 +52,7 @@ const S = {
   selectDrag: null,  // moving: { ids, lastWx, lastWy, totalDx, totalDy, moving, narrow }
   resize: null,      // { handle, box, from, orig: element_id → state }
   marquee: null,     // { from, to, base }
-  erase: null,       // { last, pieces: element_id → what is left of it }
+  erase: null,       // { last, pieces: element_id → what is left of it, kept: ids we may not erase }
   editing: null,     // element_id of the text being edited
 }
 
@@ -313,7 +314,7 @@ function applyMoveLocally(element_ids, dx, dy) {
 }
 
 // ─── WebSocket ────────────────────────────────────────────────────────────────
-function connectWS(boardId) {
+function connectWS(boardId, again = false) {
   if (S.ws) { try { S.ws.close() } catch(_){} S.ws = null }
   setDot('connecting')
 
@@ -325,6 +326,8 @@ function connectWS(boardId) {
     ws.send(JSON.stringify({ type: 'subscribe', since_seq: S.lastSeq }))
     setDot('online')
     S.wsReady = true
+    // Our role may have changed while we were away
+    if (again) apiFetch('GET', `/whiteboards/${boardId}`).then(wb => { if (S.ws === ws) accessChanged(wb) }).catch(() => {})
   }
   ws.onclose = async e => {
     if (S.ws !== ws) return   // already replaced by a newer connection
@@ -333,7 +336,7 @@ function connectWS(boardId) {
     if (e.code === 4004) { leaveBoard('This board was deleted or is no longer shared with you.'); return }
     if (e.code === 4001) await requireLogin()
     else await new Promise(r => setTimeout(r, 3000))
-    if (S.ws === ws) connectWS(boardId)
+    if (S.ws === ws) connectWS(boardId, true)
   }
   ws.onerror = () => setDot('offline')
   ws.onmessage = e => {
@@ -351,11 +354,35 @@ function connectWS(boardId) {
       S.lastSeq = Math.max(S.lastSeq, ev.seq)
     } else if (msg.type === 'cursor.move') {
       showRemoteCursor(msg.conn, msg.name, msg.x, msg.y)
+    } else if (msg.type === 'access') {
+      accessChanged(msg)
     } else if (msg.type === 'error') {
       console.error('server refused a message', msg.error)
     }
   }
 }
+
+// ─── What we may do here ──────────────────────────────────────────────────────
+// The server enforces all of this; here it only decides what to offer
+const canEdit = () => !S.boardId || S.role === 'owner' || S.role === 'editor'
+const canDelete = el => S.role === 'owner' || el.created_by === S.userId
+
+function accessChanged({ role, can_use_agent }) {
+  if (role === S.role && can_use_agent === S.agent) return
+  const could = canEdit()
+  loadBoard(S.boardId, true).then(() => {
+    if (could !== canEdit()) showNotice(canEdit() ? 'You can now edit this board.' : 'You can now only view this board.', false, true)
+  })
+}
+
+function showAccess() {
+  const viewing = !canEdit(), was = document.body.classList.contains('read-only')
+  document.body.classList.toggle('read-only', viewing)
+  document.body.classList.toggle('no-agent', !S.agent)
+  if (viewing !== was) { closePopups(); selectTool(viewing ? 'pan' : 'pen') }
+}
+
+const explainKept = n => showNotice(`${n === 1 ? 'An item was' : n + ' items were'} left alone: only the board’s owner can delete other people’s work.`, true)
 
 // ─── Apply server events to local element map ─────────────────────────────────
 function applyEvent(ev) {
@@ -378,7 +405,7 @@ function applyEvent(ev) {
       return
     }
     S.elements.set(eid, {
-      element_id: eid, type: p.type || 'stroke',
+      element_id: eid, type: p.type || 'stroke', created_by: ev.client_id === 'ai-artist' ? p.created_by : ev.client_id,
       created_at: ts, updated_at: ts,
       deleted: false, z_index: p.z_index ?? topZ(),
       data: { ...p.data }, seq,
@@ -420,7 +447,7 @@ function newId(prefix = 'el-') {
 
 function addLocal(eid, type, z_index, data) {
   S.elements.set(eid, {
-    element_id: eid, type,
+    element_id: eid, type, created_by: S.userId,
     created_at: new Date().toISOString(), updated_at: new Date().toISOString(),
     deleted: false, z_index, data: { ...data }, seq: null,
   })
@@ -503,13 +530,15 @@ function selectedLive() {
 
 function deleteSelected() {
   finishEdit()
-  const element_ids = selectedLive()
+  const ids = selectedLive(), element_ids = ids.filter(eid => canDelete(S.elements.get(eid)))
   if (element_ids.length) {
     pushAction({ type: 'delete', snapshots: element_ids.map(snapshotEl) })
     for (const eid of element_ids) S.elements.get(eid).deleted = true
     postEvent({ type: 'element.delete', payload: { element_ids } })
   }
-  S.selected.clear(); renderAll(); clearOver()
+  S.selected = new Set(ids.filter(eid => !element_ids.includes(eid)))
+  if (S.selected.size) explainKept(S.selected.size)
+  renderAll(); drawSelectionOverlay()
 }
 
 function renderEl(ctx, el) {
@@ -836,6 +865,7 @@ function eraseTo(to) {
     if (isEraserMark(el) || el.type === 'image') continue
     const d = el.data, left = pieces.get(el.element_id)
     if (!left && !touches(el, last, to, r)) continue
+    if (!canDelete(el)) { S.erase.kept.add(el.element_id); continue }
     const line = el.type === 'stroke' && getFill(el) === 'transparent'
     pieces.set(el.element_id, line ? (left ?? [d.points]).flatMap(pts => rubOut(pts, last, to, r + (d.width || 2) / 2)) : [])
   }
@@ -878,6 +908,7 @@ function finishErase() {
     changes.push({ element_id: eid, before, after: null })
     for (const points of left) changes.push({ element_id: newId(), before: null, after: { ...before, data: { ...before.data, points } } })
   }
+  if (S.erase.kept.size) explainKept(S.erase.kept.size)
   S.erase = null
   record(changes)
   renderAll()
@@ -1022,7 +1053,7 @@ function onDown(e) {
   if (S.tool === 'select') { downSelect(e, wx, wy); return }
 
   if (S.tool === 'eraser') {
-    S.erase = { last: [wx, wy], pieces: new Map() }
+    S.erase = { last: [wx, wy], pieces: new Map(), kept: new Set() }
     eraseTo([wx, wy]); renderAll(); drawEraserRing(e)
     return
   }
@@ -1235,6 +1266,7 @@ function openText(x, y, el = null) {
     if (el) {
       const now = S.elements.get(el.element_id)
       if (!now || now.deleted || content === now.data.content) return   // someone may have deleted it meanwhile
+      if (!content.trim() && !canDelete(now)) { explainKept(1); return }
       const before = elState(now)
       record([{ element_id: el.element_id, before, after: content.trim() ? { ...before, data: { ...before.data, content } } : null }])
     } else if (content.trim()) {
@@ -1318,7 +1350,7 @@ function pasteEls(els, [tx, ty] = pasteSpot()) {
 }
 
 function initClipboard() {
-  const ready = e => boardHasKeys(e.target) && !ptr.active
+  const ready = e => boardHasKeys(e.target) && !ptr.active && canEdit()
   const copy = e => {
     const els = selectedInOrder()
     if (!ready(e) || !els.length || !getSelection().isCollapsed) return false
@@ -1347,12 +1379,12 @@ function initClipboard() {
 const UPLOAD_TYPES = ['image/png', 'image/jpeg', 'image/webp', 'image/gif'], UPLOAD_MAX = 20 * 1024 * 1024
 let noticeTimer = null
 
-function showNotice(text, error = false) {
+function showNotice(text, error = false, brief = error) {
   clearTimeout(noticeTimer)
   $('notice').textContent = text
   $('notice').hidden = !text
   $('notice').classList.toggle('error', error)
-  if (error) noticeTimer = setTimeout(() => showNotice(''), 8000)
+  if (brief) noticeTimer = setTimeout(() => showNotice(''), 8000)
 }
 
 // Other formats this browser can open, such as iPhone photos in Safari, and very large files are sent as JPEG
@@ -1427,7 +1459,7 @@ function initImages() {
   const drop = e => {
     if (!e.dataTransfer?.types.includes('Files')) return
     e.preventDefault()
-    const onBoard = S.boardId && $('home').hidden && !!e.target.closest?.('#cv')
+    const onBoard = S.boardId && canEdit() && $('home').hidden && !!e.target.closest?.('#cv')
     e.dataTransfer.dropEffect = onBoard ? 'copy' : 'none'
     cvArea.classList.toggle('dropping', onBoard && e.type === 'dragover')
     if (onBoard && e.type === 'drop') addImages([...e.dataTransfer.files], worldPt(e))
@@ -1606,7 +1638,7 @@ function applyChanges(changes, side) {
       continue
     }
     S.elements.set(c.element_id, {
-      created_at: now, seq: null, ...el, updated_at: now,
+      created_at: now, created_by: S.userId, seq: null, ...el, updated_at: now,
       element_id: c.element_id, deleted: false, ...structuredClone(to),
     })
   }
@@ -1858,7 +1890,8 @@ function hashRef() {
 
 let loads = 0   // only the newest request to open a board counts
 
-async function loadBoard(ref) {
+// quiet: reload the board in place, leaving the home screen open if it is
+async function loadBoard(ref, quiet = false) {
   const load = ++loads
   finishEdit()
   $('home-err').textContent = ''
@@ -1873,8 +1906,9 @@ async function loadBoard(ref) {
     $('text-in').blur()   // saves unfinished text to the board it was typed on
     cancelGesture()
     const switched = S.boardId !== wb.id
-    S.boardId = wb.id; S.slug = wb.slug; S.owned = wb.owner_id === S.userId
-    if (switched) pictures.clear()
+    S.boardId = wb.id; S.slug = wb.slug; S.owned = wb.role === 'owner'
+    S.role = wb.role; S.agent = wb.can_use_agent
+    if (switched) { pictures.clear(); showNotice('') }
     S.elements.clear(); S.undoStack = []; S.redoStack = []; S.selected.clear(); clearOver()
     $('cursors').replaceChildren()
     for (const el of snap.elements) S.elements.set(el.element_id, el)
@@ -1887,9 +1921,11 @@ async function loadBoard(ref) {
     if (location.hash !== url) history[hashRef() === ref ? 'replaceState' : 'pushState'](null, '', url)
     setBoardTitle(wb.title)
     S.visibility = wb.visibility
+    S.linkRole = wb.link_role
     $('btn-share').hidden = !S.owned
+    showAccess()
     connectWS(wb.id)
-    closeHome()
+    if (!quiet) closeHome()
   } catch (e) {
     if (load !== loads) return
     if (S.boardId) history.replaceState(null, '', '#' + encodeURIComponent(S.slug))   // still on the old board
@@ -1907,7 +1943,8 @@ function showDrawing() {
 function leaveBoard(reason) {
   S.ws = null
   clearTimeout(pending?.timer); pending = null
-  S.boardId = S.boardTitle = S.slug = null; S.owned = false
+  S.boardId = S.boardTitle = S.slug = S.role = null; S.owned = S.agent = false
+  showAccess()
   S.elements.clear(); S.undoStack = []; S.redoStack = []; S.selected.clear()
   $('cursors').replaceChildren()
   renderAll(); clearOver()
@@ -2059,7 +2096,7 @@ function boardCard(wb) {
     row.append(rename)
   }
 
-  const who = mine ? ACCESS_LABELS[wb.visibility] : 'By ' + (wb.owner_name || 'unknown')
+  const who = mine ? ACCESS_LABELS[wb.visibility] : 'By ' + (wb.owner_name || 'unknown') + (wb.role === 'editor' ? '' : ' · View only')
   const meta = make('p', 'card-meta', `${timeAgo(wb.updated_at)} · ${who}`)
   const card = make('li', 'card')
   card.append(picture, row, meta)
@@ -2130,33 +2167,88 @@ async function createBoard() {
 }
 
 // ─── Sharing ──────────────────────────────────────────────────────────────────
-const SHARE_HINTS = {
-  'private':     'Only you can open this board.',
-  'link-shared': 'Anyone with an account and the link can view and edit.',
-  'public':      'Everyone with an account can find, view and edit this board.',
+const ROLE_LABELS = { viewer: 'Can view', commenter: 'Can comment', editor: 'Can edit' }
+
+function shareHint() {
+  const can = S.linkRole === 'editor' ? 'view and edit' : 'only view'
+  if (S.visibility === 'private') return 'Only you and the people above can open this board.'
+  return S.visibility === 'public' ? `Everyone with an account can find this board and ${can} it.`
+                                   : `Anyone with an account and the link can ${can} this board.`
+}
+
+function roleSelect(role, label) {
+  const select = make('select', 'modal-in')
+  select.setAttribute('aria-label', label)
+  for (const [value, text] of Object.entries(ROLE_LABELS))
+    if (value !== 'commenter' || role === value) select.add(new Option(text, value))   // until there are comments
+  select.value = role
+  return select
 }
 
 function showShare() {
   $('share-select').value = S.visibility
-  $('share-hint').textContent = SHARE_HINTS[S.visibility]
+  $('share-role').replaceChildren(...roleSelect(S.linkRole, '').options)
+  $('share-role').value = S.linkRole
+  $('share-role').hidden = S.visibility === 'private'
+  $('share-hint').textContent = shareHint()
   $('share-link').value = location.href
-  $('share-row').hidden = S.visibility === 'private'
+}
+
+// Runs a change made in the Share window, then shows how things now stand
+async function changeShare(change) {
+  const boardId = S.boardId
+  $('share-err').textContent = ''
+  $('share-body').disabled = true
+  try { await change(boardId) }
+  catch (e) { $('share-err').textContent = 'Not changed: ' + (e.status ? e.message : 'the server cannot be reached.') }
+  $('share-body').disabled = false
+  if (S.boardId === boardId) { showShare(); await loadPeople() }
+}
+
+async function loadPeople() {
+  const boardId = S.boardId, path = `/whiteboards/${boardId}/members`
+  let people
+  try { people = await apiFetch('GET', path) }
+  catch (e) { $('share-err').textContent ||= 'Could not load who has access.'; return }
+  if (S.boardId !== boardId) return
+  $('share-people').replaceChildren(...people.map(p => {
+    const set = change => changeShare(() => apiFetch('PUT', path, { user: p.username, role: p.role, can_use_agent: p.can_use_agent, ...change }))
+    const row = make('li'), role = roleSelect(p.role, `What ${p.username} can do`)
+    role.addEventListener('change', () => set({ role: role.value }))
+    const remove = make('button', 'btn', 'Remove')
+    remove.type = 'button'; remove.setAttribute('aria-label', `Remove ${p.username}`)
+    remove.addEventListener('click', () => changeShare(() => apiFetch('DELETE', `${path}/${p.user_id}`)))
+    row.append(make('span', 'share-name', p.username), role, remove)
+    if (CHAT_ON && p.role === 'editor') {
+      const label = make('label', 'share-agent', 'Can use the agent'), box = make('input')
+      box.type = 'checkbox'; box.checked = p.can_use_agent
+      box.addEventListener('change', () => set({ can_use_agent: box.checked }))
+      label.prepend(box)
+      row.append(label)
+    }
+    return row
+  }))
 }
 
 function initShare() {
   $('btn-share').addEventListener('click', () => {
     $('share-err').textContent = ''; $('share-copy').textContent = 'Copy link'
-    showShare(); $('share').showModal()
+    $('share-people').replaceChildren(); $('share-add').reset()
+    showShare(); $('share').showModal(); loadPeople()
   })
-  $('share-select').addEventListener('change', async () => {
-    const select = $('share-select')
-    $('share-err').textContent = ''
-    select.disabled = true
-    try { S.visibility = (await apiFetch('PATCH', `/whiteboards/${S.boardId}`, { visibility: select.value })).visibility }
-    catch (e) { $('share-err').textContent = 'Not changed: ' + e.message }
-    select.disabled = false
-    showShare()
+  $('share-add').addEventListener('submit', e => {
+    e.preventDefault()
+    changeShare(async boardId => {
+      await apiFetch('PUT', `/whiteboards/${boardId}/members`, { user: $('share-user').value, role: $('share-user-role').value })
+      $('share-add').reset()
+    })
   })
+  const patch = body => changeShare(async boardId => {
+    const wb = await apiFetch('PATCH', `/whiteboards/${boardId}`, body)
+    S.visibility = wb.visibility; S.linkRole = wb.link_role
+  })
+  $('share-select').addEventListener('change', e => patch({ visibility: e.target.value }))
+  $('share-role').addEventListener('change', e => patch({ link_role: e.target.value }))
   $('share-copy').addEventListener('click', async () => {
     $('share-link').select()
     try { await navigator.clipboard.writeText($('share-link').value) }
@@ -2286,7 +2378,7 @@ document.addEventListener('keydown', e => {
   }
   if (e.key === ']') { arrange(true); return }
   if (e.key === '[') { arrange(false); return }
-  if (e.key.toLowerCase() === 'i') { $('image-in').click(); return }
+  if (e.key.toLowerCase() === 'i' && canEdit()) { $('image-in').click(); return }
   if (e.key === '?') { $('keys').showModal(); return }
   const t = TOOL_KEYS[e.key.toLowerCase()]
   if (t) { e.preventDefault(); selectTool(t) }   // or the letter would land in a text box
@@ -2308,6 +2400,7 @@ document.addEventListener('click', e => {
 // ─── Tool selection ───────────────────────────────────────────────────────────
 function selectTool(t, lock = false) {
   finishEdit()
+  if (!canEdit()) t = 'pan'
   if (t !== 'select') S.selected.clear()
   S.tool = t; S.lock = lock
   overCvs.style.cursor = getCursor()
@@ -2315,6 +2408,7 @@ function selectTool(t, lock = false) {
 }
 
 function selectAll() {
+  if (!canEdit()) return
   selectTool('select')
   for (const el of liveEls()) S.selected.add(el.element_id)
   drawSelectionOverlay()
@@ -2405,6 +2499,7 @@ function syncUI() {
     n, props, tool: S.tool, lock: S.lock, undo: !!S.undoStack.length, redo: !!S.redoStack.length,
     color: String(value('color')).toLowerCase(), fill: String(value('fill')).toLowerCase(),
     size: size && value(size), opacity: value('opacity'),
+    kept: n > 0 && !selectedLive().some(eid => canDelete(S.elements.get(eid))),
   }
   const key = JSON.stringify(state)
   if (key === uiState) return
@@ -2421,6 +2516,8 @@ function syncUI() {
   $('btn-undo').disabled = !state.undo; $('btn-redo').disabled = !state.redo
 
   $('sel-bar').hidden = !n
+  $('btn-delete').disabled = state.kept
+  $('btn-delete').title = state.kept ? 'Only the board’s owner can delete other people’s work' : ''
   $('btn-delete-lbl').textContent = n > 1 ? `Delete ${n} items` : 'Delete'
 
   $('props').hidden = $('btn-style').disabled = !props.length

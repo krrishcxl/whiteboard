@@ -193,6 +193,7 @@ class _Limiter:
 _failed_by_name = _Limiter(10, 15 * 60)
 _failed_by_address = _Limiter(50, 15 * 60)
 signups = _Limiter(10, 60 * 60)
+lookups = _Limiter(30, 60 * 60)  # names that turned out not to exist
 
 
 def address(conn: HTTPConnection) -> str:
