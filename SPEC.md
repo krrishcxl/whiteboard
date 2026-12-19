@@ -159,6 +159,10 @@ List whiteboards accessible to the caller. Supports pagination.
 | `page` | int     | 1       | Page number |
 | `per_page` | int | 20    | Items per page (max 100) |
 | `sort` | string  | `updated_at:desc` | Sort field and direction |
+| `scope` | string | `all`   | `mine`, `shared` (public boards, and link-shared ones you have opened) or `all` |
+| `q`    | string  |         | Only boards whose title contains this text |
+
+Each item also has `owner_name`.
 
 **Response `200`:**
 ```json

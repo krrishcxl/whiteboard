@@ -52,6 +52,14 @@ CREATE TABLE IF NOT EXISTS invites (
     created_at  TEXT NOT NULL
 );
 
+-- Other people's boards that someone has opened, so they can find them again
+CREATE TABLE IF NOT EXISTS visits (
+    user_id        TEXT NOT NULL,
+    whiteboard_id  TEXT NOT NULL,
+    visited_at     TEXT NOT NULL,
+    PRIMARY KEY (user_id, whiteboard_id)
+);
+
 CREATE TABLE IF NOT EXISTS events (
     id             TEXT PRIMARY KEY,
     whiteboard_id  TEXT NOT NULL,

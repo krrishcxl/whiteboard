@@ -3,7 +3,7 @@ from __future__ import annotations
 from enum import Enum
 from typing import Annotated, Any, Literal, Optional
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, StringConstraints
 
 
 class Visibility(str, Enum):
@@ -26,15 +26,18 @@ class EventType(str, Enum):
 
 # ---------- Whiteboards ----------
 
+Title = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)]
+
+
 class WhiteboardCreate(BaseModel):
-    title: str
+    title: Title
     slug: Optional[str] = None
     visibility: Visibility = Visibility.private
     metadata: dict[str, Any] = {}
 
 
 class WhiteboardUpdate(BaseModel):
-    title: Optional[str] = None
+    title: Optional[Title] = None
     slug: Optional[str] = None
     visibility: Optional[Visibility] = None
     metadata: Optional[dict[str, Any]] = None
@@ -51,8 +54,12 @@ class WhiteboardOut(BaseModel):
     metadata: dict[str, Any]
 
 
+class WhiteboardListItem(WhiteboardOut):
+    owner_name: Optional[str]
+
+
 class WhiteboardListOut(BaseModel):
-    data: list[WhiteboardOut]
+    data: list[WhiteboardListItem]
     pagination: dict[str, int]
 
 

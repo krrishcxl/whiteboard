@@ -13,11 +13,11 @@
     <div class="hdr-l">
       <svg class="logo-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 9h18M9 21V9"/></svg>
       <span class="logo-text">Whiteboard AI</span>
-      <span id="board-title" class="board-title">—</span>
+      <button id="board-title" class="board-title" disabled></button>
     </div>
     <div class="hdr-r">
       <button class="btn" id="btn-new">New</button>
-      <button class="btn" id="btn-open">Open</button>
+      <button class="btn" id="btn-boards">Boards</button>
       <button class="btn" id="btn-share" hidden>Share</button>
       <button class="btn" id="btn-export" title="Download the whole board as a PNG image" disabled>Export</button>
       <button class="btn" id="btn-chat" aria-controls="chat" aria-expanded="false" hidden>Chat</button>
@@ -163,26 +163,25 @@
     </form>
   </aside>
 
-</div>
-
-<!-- Board Modal -->
-<div id="modal-bg">
-  <div class="modal">
-    <div class="modal-hdr">
-      <h2>Whiteboard AI</h2>
-      <button id="modal-x">×</button>
-    </div>
-    <div class="modal-body">
-      <p class="modal-sub">Create a new board or open an existing one.</p>
-      <button class="btn btn-primary btn-block" id="modal-create">+ Create New Board</button>
-      <div class="modal-or">— or open existing —</div>
-      <div class="modal-row">
-        <input type="text" id="modal-input" class="modal-in" placeholder="Board ID or slug…">
-        <button class="btn btn-primary" id="modal-open">Open</button>
+  <section id="home" aria-label="Boards" hidden>
+    <div class="home-in">
+      <button class="link-btn" id="home-back" hidden></button>
+      <div class="home-bar">
+        <input type="search" id="home-search" class="modal-in" placeholder="Search, or paste a board link" aria-label="Search boards or paste a board link" autocomplete="off" spellcheck="false">
+        <button class="btn btn-primary" id="home-new">New board</button>
       </div>
-      <p id="modal-err" class="modal-err"></p>
+      <button class="btn" id="home-link" hidden>Open this link</button>
+      <p id="home-err" class="form-err" role="alert"></p>
+      <div class="home-tabs">
+        <button class="home-tab" data-scope="mine" aria-pressed="true">Your boards</button>
+        <button class="home-tab" data-scope="shared" aria-pressed="false">Shared with you</button>
+      </div>
+      <p id="home-note" role="status"></p>
+      <ul id="home-list"></ul>
+      <button class="btn" id="home-more" hidden>Show more</button>
     </div>
-  </div>
+  </section>
+
 </div>
 
 <dialog id="login" class="dlg" aria-labelledby="login-title">

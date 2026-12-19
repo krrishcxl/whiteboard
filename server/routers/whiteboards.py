@@ -1,6 +1,8 @@
 import json
+import re
 import uuid
 from datetime import datetime, timezone
+from typing import Literal
 
 import aiosqlite
 from fastapi import APIRouter, Depends, Query
@@ -10,7 +12,7 @@ from ..auth import get_current_client
 from ..database import get_db
 from ..db_helpers import get_whiteboard, row_to_wb
 from ..errors import conflict, forbidden
-from ..models import WhiteboardCreate, WhiteboardListOut, WhiteboardOut, WhiteboardUpdate
+from ..models import WhiteboardCreate, WhiteboardListItem, WhiteboardListOut, WhiteboardOut, WhiteboardUpdate
 from ..pubsub import ACCESS_CHANGED, pubsub
 
 router = APIRouter(prefix="/whiteboards", tags=["whiteboards"])
@@ -56,6 +58,8 @@ async def list_whiteboards(
     page: int = Query(default=1, ge=1),
     per_page: int = Query(default=20, ge=1, le=100),
     sort: str = Query(default="updated_at:desc"),
+    scope: Literal["all", "mine", "shared"] = "all",
+    q: str = Query(default="", max_length=200, description="Only boards with this text in their title"),
     client_id: str = Depends(get_current_client),
     db: aiosqlite.Connection = Depends(get_db),
 ) -> WhiteboardListOut:
@@ -64,21 +68,31 @@ async def list_whiteboards(
     direction = "DESC" if len(parts) < 2 or parts[1].lower() != "asc" else "ASC"
     offset = (page - 1) * per_page
 
-    # Link-shared boards of other people are left out: you need the link to find those
-    base_where = "deleted_at IS NULL AND (visibility = 'public' OR owner_id = ?)"
+    # Link-shared boards of other people are left out until you have opened the link
+    mine = "w.owner_id = :user"
+    shared = (
+        "w.owner_id IS NOT :user AND (w.visibility = 'public' OR (w.visibility = 'link-shared' AND EXISTS"
+        " (SELECT 1 FROM visits v WHERE v.user_id = :user AND v.whiteboard_id = w.id)))"
+    )
+    base_where = "w.deleted_at IS NULL AND " + {"mine": mine, "shared": shared, "all": f"({mine} OR {shared})"}[scope]
+    params: dict = {"user": client_id, "limit": per_page, "offset": offset}
+    if q.strip():
+        base_where += r" AND w.title LIKE :q ESCAPE '\'"
+        params["q"] = "%" + re.sub(r"([\\%_])", r"\\\1", q.strip()) + "%"
 
-    async with db.execute(f"SELECT COUNT(*) FROM whiteboards WHERE {base_where}", (client_id,)) as cur:
+    async with db.execute(f"SELECT COUNT(*) FROM whiteboards w WHERE {base_where}", params) as cur:
         total = (await cur.fetchone())[0]
 
     async with db.execute(
-        f"SELECT * FROM whiteboards WHERE {base_where} ORDER BY {col} {direction} LIMIT ? OFFSET ?",
-        (client_id, per_page, offset),
+        "SELECT w.*, u.username AS owner_name FROM whiteboards w LEFT JOIN users u ON u.id = w.owner_id"
+        f" WHERE {base_where} ORDER BY w.{col} {direction}, w.id LIMIT :limit OFFSET :offset",
+        params,
     ) as cur:
         rows = await cur.fetchall()
 
     total_pages = max(1, (total + per_page - 1) // per_page)
     return WhiteboardListOut(
-        data=[WhiteboardOut(**row_to_wb(r)) for r in rows],
+        data=[WhiteboardListItem(**row_to_wb(r), owner_name=r["owner_name"]) for r in rows],
         pagination={"page": page, "per_page": per_page, "total": total, "total_pages": total_pages},
     )
 

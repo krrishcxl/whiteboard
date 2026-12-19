@@ -225,11 +225,13 @@ def _paint(draw: ImageDraw.ImageDraw, item: _Item, left: float, top: float, k: f
             draw.polygon(at(_arrow_head(item)), fill=item.stroke)
 
 
-def render_png(elements: list[dict[str, Any]], scale: float = 1) -> tuple[bytes, dict[str, float]]:
+def render_png(
+    elements: list[dict[str, Any]], scale: float = 1, max_side: int = MAX_SIDE
+) -> tuple[bytes, dict[str, float]]:
     """Return (png, {"x", "y", "scale"}); board x = image x / scale + x, and likewise for y."""
     items, (left, top, right, bottom) = _prepare(elements)
     w, h = right - left, bottom - top
-    scale = min(scale, MAX_SIDE / w, MAX_SIDE / h, math.sqrt(MAX_AREA / (w * h)))
+    scale = min(scale, max_side / w, max_side / h, math.sqrt(MAX_AREA / (w * h)))
     out_w, out_h = max(1, int(w * scale)), max(1, int(h * scale))
 
     # Pillow does not smooth edges, so paint larger and shrink

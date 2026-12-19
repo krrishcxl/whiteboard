@@ -20,7 +20,7 @@ const S = {
   userId: null, username: null, hasPassword: true, linked: [],
   allowSignup: false, providers: [],
   sent: new Set(),   // ids of events made in this tab
-  boardId: null, boardTitle: null, lastSeq: 0,
+  boardId: null, boardTitle: null, slug: null, owned: false, lastSeq: 0,
   elements: new Map(),
   cam: { x: 0, y: 0, scale: 1 },
   tool: 'pen', color: '#1e1e1e', strokeWidth: 3, opacity: 1.0, fill: 'transparent',
@@ -317,6 +317,7 @@ function connectWS(boardId) {
   }
   ws.onerror = () => setDot('offline')
   ws.onmessage = e => {
+    if (S.ws !== ws) return   // late news about a board we have left
     const msg = JSON.parse(e.data)
     if (msg.type === 'ping') {
       ws.send(JSON.stringify({ type: 'pong' }))
@@ -386,6 +387,9 @@ function applyEvent(ev) {
       const el = S.elements.get(element_id)
       if (el) { el.z_index = z_index; el.updated_at = ts }
     }
+  } else if (t === 'whiteboard.update') {
+    if (p.title) setBoardTitle(p.title)
+    if (p.visibility) S.visibility = p.visibility
   }
 }
 
@@ -1158,7 +1162,7 @@ function chatHistory() {
 
 async function sendMessage(prompt) {
   if (!prompt || chat.busyBoard) return
-  if (!S.boardId) { openModal(); return }
+  if (!S.boardId) { openHome(); return }
 
   const boardId = S.boardId
   const history = chatHistory()
@@ -1292,41 +1296,277 @@ function initChat() {
 }
 
 // ─── Board management ─────────────────────────────────────────────────────────
-async function loadBoard(idOrSlug) {
-  setModalErr('')
-  try {
-    const wb = await apiFetch('GET', `/whiteboards/${idOrSlug}`)
-    S.boardId = wb.id; S.boardTitle = wb.title
-    S.lastSeq = 0; S.elements.clear(); S.undoStack = []; S.redoStack = []; S.selected.clear()
+function hashRef() {
+  try { return decodeURIComponent(location.hash.slice(1)) } catch { return '' }
+}
 
+let loads = 0   // only the newest request to open a board counts
+
+async function loadBoard(ref) {
+  const load = ++loads
+  $('home-err').textContent = ''
+  try {
+    // Fetch everything first, so the current board stays usable until the new one is ready
+    const wb = await apiFetch('GET', `/whiteboards/${encodeURIComponent(ref)}`)
     await settleSaves(wb.id)
     const snap = await apiFetch('GET', `/whiteboards/${wb.id}/snapshot`)
+    if (load !== loads) return
+
+    $('text-in').blur()   // saves unfinished text to the board it was typed on
+    cancelGesture()
+    const switched = S.boardId !== wb.id
+    S.boardId = wb.id; S.slug = wb.slug; S.owned = wb.owner_id === S.userId
+    S.elements.clear(); S.undoStack = []; S.redoStack = []; S.selected.clear(); clearOver()
+    $('cursors').replaceChildren()
     for (const el of snap.elements) S.elements.set(el.element_id, el)
     S.lastSeq = snap.seq
+    if (switched) showDrawing()
 
     renderBg(); renderAll()
     chat.log = readChat(wb.id); renderChat()
-    location.hash = wb.slug
-    $('board-title').textContent = wb.title
+    const url = '#' + encodeURIComponent(wb.slug)
+    if (location.hash !== url) history[hashRef() === ref ? 'replaceState' : 'pushState'](null, '', url)
+    setBoardTitle(wb.title)
     S.visibility = wb.visibility
-    $('btn-share').hidden = wb.owner_id !== S.userId
+    $('btn-share').hidden = !S.owned
     connectWS(wb.id)
-    closeModal()
+    closeHome()
   } catch (e) {
-    openModal()
-    setModalErr('Could not open: ' + e.message)
+    if (load !== loads) return
+    if (S.boardId) history.replaceState(null, '', '#' + encodeURIComponent(S.slug))   // still on the old board
+    openHome('Could not open: ' + e.message)
   }
 }
 
+// Start at the top left as usual, unless the drawing is somewhere else
+function showDrawing() {
+  S.cam = { x: 0, y: 0, scale: 1 }
+  updateZoomLbl()
+  const boxes = [...S.elements.values()].filter(el => !el.deleted).map(elBounds).filter(Boolean)
+  const inView = b => b.x < cvArea.offsetWidth && b.y < cvArea.offsetHeight && b.x + b.w > 0 && b.y + b.h > 0
+  if (boxes.length && !boxes.some(inView)) fitAll(1)
+}
+
 function leaveBoard(reason) {
-  if (S.ws) { S.ws = null }
-  S.boardId = S.boardTitle = null
+  S.ws = null
+  S.boardId = S.boardTitle = S.slug = null; S.owned = false
   S.elements.clear(); S.undoStack = []; S.redoStack = []; S.selected.clear()
+  $('cursors').replaceChildren()
   renderAll(); clearOver()
   history.replaceState(null, '', location.pathname)
-  $('board-title').textContent = '—'
+  setBoardTitle('')
   $('btn-share').hidden = true
-  openModal(); setModalErr(reason)
+  openHome(reason)
+}
+
+// ─── Board names ──────────────────────────────────────────────────────────────
+function setBoardTitle(title) {
+  S.boardTitle = title
+  const btn = $('board-title')
+  btn.textContent = title
+  btn.disabled = !S.owned
+  btn.title = S.owned ? 'Rename this board' : ''
+  document.title = title ? title + ' – Whiteboard AI' : 'Whiteboard AI'
+  $('home-back').textContent = '← Back to ' + title
+}
+
+// Replaces a name with a text box until Enter, Esc or a click elsewhere
+function editTitle(label, title, save) {
+  const input = make('input', 'modal-in title-edit')
+  input.value = title; input.maxLength = 200
+  input.setAttribute('aria-label', 'Board name')
+  let done = false
+  const finish = (keep, refocus) => {
+    if (done) return
+    done = true
+    const next = input.value.trim()
+    input.replaceWith(label)
+    if (refocus) label.focus()
+    if (keep && next && next !== title) save(next)
+  }
+  input.addEventListener('keydown', e => {
+    e.stopPropagation()
+    if (e.isComposing) return
+    if (e.key === 'Enter') finish(true, true)
+    if (e.key === 'Escape') finish(false, true)
+  })
+  input.addEventListener('blur', () => finish(true, false))
+  label.replaceWith(input)
+  input.focus(); input.select()
+}
+
+// ─── Home screen: finding and creating boards ─────────────────────────────────
+const home = { scope: 'mine', page: 1, loads: 0, timer: null }
+const PREVIEW_SIDE = 480
+
+function openHome(err = '') {
+  $('home-err').textContent = err
+  $('home-back').hidden = !S.boardId
+  if (!$('home').hidden) return
+  $('home').hidden = false
+  document.body.classList.add('at-home')
+  for (const id of ['sb', 'cv', 'chat']) $(id).inert = true
+  $('home-search').value = ''; $('home-link').hidden = true
+  if (!matchMedia('(pointer: coarse)').matches) $('home-search').focus()   // would open a phone's keyboard
+  $('home-list').replaceChildren()
+  loadHome()
+}
+
+function closeHome() {
+  home.loads++
+  $('home').hidden = true
+  document.body.classList.remove('at-home')
+  for (const id of ['sb', 'cv', 'chat']) $(id).inert = false
+}
+
+async function loadHome(page = 1) {
+  const load = ++home.loads
+  clearTimeout(home.timer)
+  const q = $('home-search').value.trim()
+  const note = $('home-note'), more = $('home-more')
+  if (page === 1) more.hidden = true
+  more.disabled = true
+  if (!$('home-list').children.length) note.textContent = 'Loading…'
+  try {
+    if (S.boardId) await settleSaves(S.boardId)   // so its preview and name are up to date
+    const query = new URLSearchParams({ scope: home.scope, q, page, per_page: 24 })
+    const res = await apiFetch('GET', '/whiteboards?' + query)
+    if (load !== home.loads) return
+    home.page = page
+    const cards = res.data.map(boardCard)
+    if (page === 1) $('home-list').replaceChildren(...cards)
+    else $('home-list').append(...cards)
+    more.hidden = page >= res.pagination.total_pages
+    note.textContent = res.pagination.total ? ''
+      : q ? `No boards match “${q}”.`
+      : home.scope === 'mine' ? 'You have no boards yet. Create one to start drawing.'
+      : 'Nothing here yet. Boards appear here once you open a link someone shared with you.'
+  } catch (e) {
+    if (load !== home.loads) return
+    note.textContent = 'Could not load your boards: ' + (e.status ? e.message : 'the server cannot be reached.') + ' '
+    note.append(makeBtn('Try again', () => loadHome(page)))
+  } finally {
+    if (load === home.loads) more.disabled = false
+  }
+}
+
+const ACCESS_LABELS = { 'private': 'Private', 'link-shared': 'Anyone with the link', 'public': 'Listed for everyone' }
+
+function boardCard(wb) {
+  const url = '#' + encodeURIComponent(wb.slug)
+  const open = e => {
+    if (e.metaKey || e.ctrlKey || e.shiftKey) return   // a new tab or window, as for any link
+    e.preventDefault()
+    if (wb.id === S.boardId) closeHome()
+    else loadBoard(wb.slug)
+  }
+
+  const picture = make('a', 'card-pic')
+  picture.href = url
+  picture.tabIndex = -1; picture.setAttribute('aria-hidden', 'true')   // the name is the same link
+  const img = make('img')
+  img.loading = 'lazy'; img.alt = ''; img.draggable = false
+  img.addEventListener('error', () => img.remove())
+  img.src = `${API}/whiteboards/${wb.id}/export?max_side=${PREVIEW_SIDE}`
+  picture.append(img)
+
+  const name = make('a', 'card-name', wb.title)
+  name.href = url; name.title = wb.title
+  picture.addEventListener('click', open); name.addEventListener('click', open)
+
+  const row = make('div', 'card-row')
+  row.append(name)
+  const mine = wb.owner_id === S.userId
+  if (mine) {
+    const rename = make('button', 'card-edit')
+    rename.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M4 20l1-5L16 4l4 4L9 19z"/></svg>'
+    const label = () => { rename.title = 'Rename'; rename.setAttribute('aria-label', `Rename ${wb.title}`) }
+    label()
+    rename.addEventListener('click', () => editTitle(name, wb.title, async title => {
+      const show = t => { name.textContent = name.title = t }
+      $('home-err').textContent = ''
+      show(title)
+      try {
+        // An event, so anyone with the board open sees the new name too
+        await apiFetch('POST', `/whiteboards/${wb.id}/events`, { events: [{ type: 'whiteboard.update', payload: { title } }] })
+        wb.title = title; label()
+        if (wb.id === S.boardId) setBoardTitle(title)
+      } catch (e) {
+        show(wb.title)
+        $('home-err').textContent = 'Not renamed: ' + (e.status ? e.message : 'the server cannot be reached.')
+      }
+    }))
+    row.append(rename)
+  }
+
+  const who = mine ? ACCESS_LABELS[wb.visibility] : 'By ' + (wb.owner_name || 'unknown')
+  const meta = make('p', 'card-meta', `${timeAgo(wb.updated_at)} · ${who}`)
+  const card = make('li', 'card')
+  card.append(picture, row, meta)
+  return card
+}
+
+function timeAgo(iso) {
+  const secs = (new Date(iso) - Date.now()) / 1000
+  const fmt = new Intl.RelativeTimeFormat('en', { numeric: 'auto' })
+  for (const [unit, size] of [['day', 86400], ['hour', 3600], ['minute', 60]]) {
+    if (unit === 'day' && secs < -30 * size) return new Date(iso).toLocaleDateString()
+    if (secs <= -size) return fmt.format(Math.ceil(secs / size), unit)
+  }
+  return 'Just now'
+}
+
+// A pasted address of a board here, or its id
+function refFromLink(text) {
+  if (/^wb_[0-9a-f]+$/.test(text)) return text
+  try {
+    const url = new URL(text)
+    return /^https?:$/.test(url.protocol) ? decodeURIComponent(url.hash.slice(1)) : ''
+  } catch { return '' }
+}
+
+function initHome() {
+  const search = $('home-search')
+  const openLink = () => { const ref = refFromLink(search.value.trim()); if (ref) loadBoard(ref); return ref }
+  $('btn-boards').addEventListener('click', () => openHome())
+  $('home-back').addEventListener('click', closeHome)
+  $('btn-new').addEventListener('click', createBoard)
+  $('home-new').addEventListener('click', createBoard)
+  $('home-more').addEventListener('click', () => loadHome(home.page + 1))
+  $('home-link').addEventListener('click', openLink)
+  $('board-title').addEventListener('click', () => {
+    const boardId = S.boardId
+    editTitle($('board-title'), S.boardTitle, title => {
+      if (S.boardId !== boardId) return
+      setBoardTitle(title)
+      postEvent({ type: 'whiteboard.update', payload: { title } })
+    })
+  })
+  search.addEventListener('input', () => {
+    clearTimeout(home.timer)
+    const link = !!refFromLink(search.value.trim())
+    $('home-link').hidden = !link
+    if (!link) home.timer = setTimeout(() => loadHome(), 200)
+  })
+  search.addEventListener('keydown', e => { if (e.key === 'Enter' && !openLink()) loadHome() })
+  for (const tab of document.querySelectorAll('.home-tab')) tab.addEventListener('click', () => {
+    home.scope = tab.dataset.scope
+    for (const t of document.querySelectorAll('.home-tab')) t.setAttribute('aria-pressed', t === tab)
+    $('home-list').replaceChildren()
+    loadHome()
+  })
+}
+
+async function createBoard() {
+  const buttons = [$('btn-new'), $('home-new')]
+  for (const b of buttons) b.disabled = true
+  try {
+    const wb = await apiFetch('POST', '/whiteboards', { title: 'Untitled Board', visibility: 'private' })
+    await loadBoard(wb.id)
+  } catch (e) {
+    openHome('Could not create a board: ' + (e.status ? e.message : 'the server cannot be reached.'))
+  }
+  for (const b of buttons) b.disabled = false
 }
 
 // ─── Sharing ──────────────────────────────────────────────────────────────────
@@ -1365,18 +1605,8 @@ function initShare() {
   })
 }
 
-async function createBoard() {
-  setModalErr('')
-  try {
-    const wb = await apiFetch('POST', '/whiteboards', { title: 'Untitled Board', visibility: 'private' })
-    await loadBoard(wb.id)
-  } catch (e) {
-    setModalErr('Could not create: ' + e.message)
-  }
-}
-
 // ─── Fit to screen ────────────────────────────────────────────────────────────
-function fitAll() {
+function fitAll(maxScale = 4) {
   const els = [...S.elements.values()].filter(e => !e.deleted)
   if (!els.length) { S.cam = { x: 0, y: 0, scale: 1 }; renderBg(); renderAll(); updateZoomLbl(); return }
 
@@ -1390,7 +1620,7 @@ function fitAll() {
   const pad = 80
   const cw = cvArea.offsetWidth, ch = cvArea.offsetHeight
   const ew = maxX - minX || 100, eh = maxY - minY || 100
-  const scale = Math.min((cw - pad*2) / ew, (ch - pad*2) / eh, 4)
+  const scale = Math.min((cw - pad*2) / ew, (ch - pad*2) / eh, maxScale)
   const cx = (minX + maxX) / 2, cy = (minY + maxY) / 2
   S.cam = { scale, x: cw / 2 - cx * scale, y: ch / 2 - cy * scale }
   renderBg(); renderAll(); updateZoomLbl()
@@ -1459,9 +1689,15 @@ async function exportImage() {
 
 // ─── Keyboard ─────────────────────────────────────────────────────────────────
 document.addEventListener('keydown', e => {
+  if (e.target.closest?.('dialog')) return
+  if (!$('home').hidden) {
+    const clearing = e.target === $('home-search') && e.target.value   // Esc empties the search box first
+    if (e.key === 'Escape' && S.boardId && !clearing) closeHome()
+    return
+  }
   const inCheckbox = e.target.type === 'checkbox' && (e.ctrlKey || e.metaKey)   // undo still works there
   if ((e.target.tagName === 'INPUT' && !inCheckbox) || e.target.tagName === 'TEXTAREA') return
-  if (e.target.closest?.('#chat, dialog')) return   // let these use the keyboard themselves
+  if (e.target.closest?.('#chat')) return   // it uses the keyboard itself
   if (e.key === ' ')        { e.preventDefault(); S.spaceDown = true; overCvs.style.cursor = 'grab'; return }
   if ((e.key === 'Delete' || e.key === 'Backspace') && S.tool === 'select' && S.selected.size) {
     e.preventDefault()
@@ -1548,10 +1784,6 @@ function setFill(fill) {
   commitChanges(changes, 'before', 'after')
 }
 
-function openModal()   { $('modal-bg').classList.add('open') }
-function closeModal()  { $('modal-bg').classList.remove('open') }
-function setModalErr(msg) { $('modal-err').textContent = msg }
-
 // ─── Canvas resize ────────────────────────────────────────────────────────────
 function resizeCvs() {
   const w = cvArea.offsetWidth, h = cvArea.offsetHeight
@@ -1590,7 +1822,7 @@ async function init() {
   // Zoom
   $('btn-zoom-in').addEventListener('click', () => doZoom(1.2, cvArea.offsetWidth/2, cvArea.offsetHeight/2))
   $('btn-zoom-out').addEventListener('click', () => doZoom(1/1.2, cvArea.offsetWidth/2, cvArea.offsetHeight/2))
-  $('btn-fit').addEventListener('click', fitAll)
+  $('btn-fit').addEventListener('click', () => fitAll())
   $('btn-delete').addEventListener('click', deleteSelected)
   $('btn-undo').addEventListener('click', undo)
   $('btn-redo').addEventListener('click', redo)
@@ -1606,27 +1838,24 @@ async function init() {
   addEventListener('beforeunload', e => { if (saves.queue.length) e.preventDefault() })
 
   // Board mgmt
-  $('btn-new').addEventListener('click', openModal)
-  $('btn-open').addEventListener('click', openModal)
   $('btn-export').addEventListener('click', exportImage)
-  $('modal-x').addEventListener('click', () => { if (S.boardId) closeModal() })
-  $('modal-bg').addEventListener('click', e => { if (e.target === $('modal-bg') && S.boardId) closeModal() })
-  $('modal-create').addEventListener('click', createBoard)
-  $('modal-open').addEventListener('click', () => { const v = $('modal-input').value.trim(); if (v) loadBoard(v) })
-  $('modal-input').addEventListener('keydown', e => { if (e.key === 'Enter') { const v = $('modal-input').value.trim(); if (v) loadBoard(v) } })
+  initHome()
 
   // Account
   initShare()
   initAccount()
   await initAuth()
 
-  // Load board from URL hash
-  const hash = location.hash.slice(1)
-  if (hash) {
-    await loadBoard(hash)
-  } else {
-    openModal()
-  }
+  // The address says which board to show; following a link or going back changes it
+  addEventListener('hashchange', () => {
+    const ref = hashRef()
+    if (!ref) openHome()
+    else if (ref !== S.slug) loadBoard(ref)
+    else closeHome()
+  })
+  const ref = hashRef()
+  if (ref) await loadBoard(ref)
+  else openHome()
 }
 
 init()

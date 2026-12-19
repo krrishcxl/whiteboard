@@ -2,6 +2,7 @@ import asyncio
 import json
 import math
 import uuid
+from datetime import datetime, timezone
 from typing import Any, Optional
 
 import aiosqlite
@@ -60,6 +61,13 @@ async def whiteboard_ws(
         return
 
     wb_id: str = wb["id"]
+    if wb["owner_id"] != user.id:
+        async with _open_db() as db:
+            await db.execute(
+                "INSERT OR REPLACE INTO visits (user_id, whiteboard_id, visited_at) VALUES (?, ?, ?)",
+                (user.id, wb_id, datetime.now(timezone.utc).isoformat()),
+            )
+            await db.commit()
     conn_id = uuid.uuid4().hex
     # Listen before replaying, so nothing saved in between is missed
     queue = pubsub.subscribe(wb_id)

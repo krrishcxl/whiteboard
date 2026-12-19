@@ -259,7 +259,11 @@ It uses the model in `WB_MODEL` (default `gpt-4o`) and the matching API key from
 
 ### Board management
 
-Click **New** to create a board or **Open** to load one by ID or slug. The URL hash updates to `/#<slug>` so you can share or bookmark the board directly.
+**Boards** shows your boards with previews, newest first, and the ones shared with you: those listed for everyone, and any you have opened from a link. Search by name, or paste a board's link to open it. **New** creates a board.
+
+To rename a board you own, click its name in the top bar or the pencil on its card. Links keep working after a rename.
+
+The address of an open board is `/#<slug>`, so you can bookmark it or go back to it with the browser's Back button.
 
 ---
 
@@ -352,7 +356,7 @@ curl -X POST http://localhost:8000/api/v1/auth/token \
 | Method   | Path               | Description               |
 |----------|--------------------|---------------------------|
 | `POST`   | `/whiteboards`     | Create a whiteboard       |
-| `GET`    | `/whiteboards`     | List accessible boards    |
+| `GET`    | `/whiteboards`     | List boards; `scope`, `q`, `sort`, `page` |
 | `GET`    | `/whiteboards/:id` | Get board (ID or slug)    |
 | `PATCH`  | `/whiteboards/:id` | Update title / visibility |
 | `DELETE` | `/whiteboards/:id` | Soft-delete a board       |
@@ -365,7 +369,7 @@ curl -X POST http://localhost:8000/api/v1/auth/token \
 | `GET`  | `/whiteboards/:id/events`   | Event log with filtering             |
 | `POST` | `/whiteboards/:id/events`   | Append events (draw / modify canvas) |
 | `POST` | `/whiteboards/:id/draw`     | Draw from a chat `prompt` using AI (only with `AI_ENABLED=true`) |
-| `GET`  | `/whiteboards/:id/export`   | Whole board as a PNG or SVG image    |
+| `GET`  | `/whiteboards/:id/export`   | Whole board as a PNG or SVG image; `max_side=480` for a preview |
 
 **Event log query params:**
 
