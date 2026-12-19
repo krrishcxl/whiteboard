@@ -188,6 +188,8 @@
 <dialog id="login" class="dlg" aria-labelledby="login-title">
   <form id="login-form">
     <h2 id="login-title">Sign in</h2>
+    <div id="login-providers"></div>
+    <p id="login-or" class="login-or" hidden>or</p>
     <label>Username <input id="login-user" class="modal-in" autocomplete="username" autocapitalize="none" spellcheck="false" required></label>
     <label>Password <input id="login-pass" class="modal-in" type="password" autocomplete="current-password" required></label>
     <p id="login-hint" class="modal-sub"></p>
@@ -201,10 +203,13 @@
   <form id="account-form">
     <h2 id="account-title">Account</h2>
     <p class="modal-sub">Signed in as <b id="account-name"></b></p>
+    <div id="account-providers"></div>
+    <fieldset id="account-password">
     <label>Current password <input id="account-old" class="modal-in" type="password" autocomplete="current-password" required></label>
     <label>New password <input id="account-new" class="modal-in" type="password" autocomplete="new-password" minlength="10" required></label>
-    <p id="account-msg" role="status"></p>
     <button type="submit" class="btn btn-block">Change password</button>
+    </fieldset>
+    <p id="account-msg" role="status"></p>
     <div class="dlg-row">
       <button type="button" class="btn" id="account-signout">Sign out</button>
       <button type="button" class="btn btn-primary" data-close>Close</button>

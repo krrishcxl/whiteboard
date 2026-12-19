@@ -35,6 +35,23 @@ CREATE TABLE IF NOT EXISTS users (
     created_at     TEXT NOT NULL
 );
 
+-- Accounts at Google or another provider that sign in as one of our users
+CREATE TABLE IF NOT EXISTS identities (
+    issuer      TEXT NOT NULL,
+    subject     TEXT NOT NULL,
+    user_id     TEXT NOT NULL REFERENCES users(id),
+    email       TEXT,
+    created_at  TEXT NOT NULL,
+    PRIMARY KEY (issuer, subject),
+    UNIQUE (issuer, user_id)
+);
+
+-- Addresses that may create an account by signing in with a provider
+CREATE TABLE IF NOT EXISTS invites (
+    email       TEXT PRIMARY KEY,
+    created_at  TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS events (
     id             TEXT PRIMARY KEY,
     whiteboard_id  TEXT NOT NULL,

@@ -17,6 +17,17 @@ REQUIRE_HTTPS: bool = _flag("REQUIRE_HTTPS")
 # Lets anyone who can reach the server create an account
 ALLOW_SIGNUP: bool = _flag("ALLOW_SIGNUP")
 
+# Verified addresses at these domains may create an account even when sign-up is closed
+ALLOWED_EMAIL_DOMAINS: set[str] = {d.strip().lower() for d in os.getenv("ALLOWED_EMAIL_DOMAINS", "").split(",") if d.strip()}
+
+GOOGLE_CLIENT_ID: str = os.getenv("GOOGLE_CLIENT_ID", "").strip()
+GOOGLE_CLIENT_SECRET: str = os.getenv("GOOGLE_CLIENT_SECRET", "").strip()
+# Any other OpenID Connect provider
+OIDC_NAME: str = os.getenv("OIDC_NAME", "").strip() or "single sign-on"
+OIDC_ISSUER: str = os.getenv("OIDC_ISSUER", "").strip()
+OIDC_CLIENT_ID: str = os.getenv("OIDC_CLIENT_ID", "").strip()
+OIDC_CLIENT_SECRET: str = os.getenv("OIDC_CLIENT_SECRET", "").strip()
+
 SECRET_KEY: str = os.getenv("SECRET_KEY", "")
 if SECRET_KEY in ("", "change-me-to-a-random-secret", "dev-secret-change-in-production"):
     # These values are public, so anyone could sign their own tokens with them

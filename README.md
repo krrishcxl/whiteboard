@@ -44,6 +44,7 @@ whiteboard_ai/
 │   ├── config.py            # Env-var settings (loads .env)
 │   ├── database.py          # SQLite schema & FastAPI dependency
 │   ├── auth.py              # Accounts, passwords, sessions
+│   ├── oidc.py              # Sign-in with Google and other providers
 │   ├── admin.py             # Command line: accounts and backups
 │   ├── backup.py            # Daily database copies
 │   ├── security.py          # HTTPS enforcement and headers
@@ -103,6 +104,9 @@ ANTHROPIC_API_KEY=
 | `WB_URL`            | `http://localhost:8000` | Whiteboard server URL (used by the CLI)      |
 | `WB_USERNAME`, `WB_PASSWORD` | —              | Account used by the CLI; it asks if missing  |
 | `ALLOW_SIGNUP`      | `false`                 | Lets anyone who can reach the server create an account |
+| `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` | — | Turn on Google sign-in                |
+| `OIDC_*`            | —                       | Another OpenID Connect provider, see below   |
+| `ALLOWED_EMAIL_DOMAINS` | —                   | Domains whose people may join through a provider |
 | `REQUIRE_HTTPS`     | `false`                 | Refuse plain http; set to `true` in production |
 | `BACKUP_KEEP`       | `14`                    | Daily database copies to keep; 0 turns them off |
 | `BACKUP_DIR`        | `backups` beside the database | Where the copies go                     |
@@ -119,6 +123,28 @@ python -m server.admin reset-password NAME    # also signs them out everywhere
 python -m server.admin claim-boards NAME      # take over boards that belong to no account
 python -m server.admin list-users
 ```
+
+### Signing in with Google
+
+1. In the [Google Cloud console](https://console.cloud.google.com/), set up the OAuth consent screen, then create an OAuth client ID of type **Web application**.
+2. Add these authorized redirect URIs. They must match exactly:
+   - `http://localhost:8000/api/v1/auth/oauth/google/callback` for your own computer
+   - `https://YOUR-DOMAIN/api/v1/auth/oauth/google/callback` for production
+3. Put the client ID and secret in `.env` as `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET`, and restart the server.
+
+Google does not accept plain http except on `localhost`, so a phone on your Wi-Fi needs the production address or a password.
+
+Who can join this way:
+
+- People you invite: `python -m server.admin invite EMAIL`
+- Everyone at an organisation: `ALLOWED_EMAIL_DOMAINS=example.com`. For Google this means accounts run by that organisation's Google Workspace.
+- Everyone, with `ALLOW_SIGNUP=true`
+
+Someone who already has a password account can connect Google from the account button, and then use either.
+
+**Other providers:** set `OIDC_NAME`, `OIDC_ISSUER`, `OIDC_CLIENT_ID` and `OIDC_CLIENT_SECRET` for any OpenID Connect provider (Okta, Auth0, GitLab, Keycloak and so on). Its redirect URI ends in `/api/v1/auth/oauth/sso/callback`. Invites and domains need a provider that marks email addresses as verified.
+
+### Sharing
 
 New boards are private. The owner can open **Share** to change that:
 

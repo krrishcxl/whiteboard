@@ -156,11 +156,19 @@ class PasswordChange(BaseModel):
 class UserOut(BaseModel):
     id: str
     username: str
+    has_password: bool
+    linked: list[str] = []  # ids of the providers this account can sign in with
+
+
+class ProviderOut(BaseModel):
+    id: str
+    name: str
 
 
 class SessionOut(BaseModel):
     user: Optional[UserOut]
     allow_signup: bool
+    providers: list[ProviderOut]
 
 
 class TokenOut(BaseModel):

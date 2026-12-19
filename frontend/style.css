@@ -578,6 +578,11 @@ button, .swatch { touch-action: manipulation; }  /* no double-tap zoom */
 .dlg .modal-sub:empty { display: none; }
 .dlg .modal-row[hidden] { display: none; }
 .dlg .modal-row .modal-in { width: auto; min-width: 0; }
+.dlg fieldset { border: none; min-width: 0; }
+.provider-btn { display: flex; align-items: center; justify-content: center; gap: 10px; margin-bottom: 12px; }
+.provider-btn svg { width: 18px; height: 18px; flex-shrink: 0; }
+.login-or  { margin: 2px 0 10px; text-align: center; font-size: 12px; color: var(--text-muted); }
+.login-or[hidden] { display: none; }
 .dlg-row   { display: flex; justify-content: flex-end; gap: 8px; margin-top: 14px; }
 .form-err  { color: #c62828; font-size: 12px; margin: 6px 0 10px; }
 .form-ok   { color: #2e7d32; font-size: 12px; margin: 6px 0 10px; }

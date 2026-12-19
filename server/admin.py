@@ -3,6 +3,7 @@
   python -m server.admin create-user NAME [--claim-boards]
   python -m server.admin reset-password NAME
   python -m server.admin claim-boards NAME
+  python -m server.admin invite EMAIL          (lets them join through Google or your provider)
   python -m server.admin list-users
   python -m server.admin backup
 """
@@ -10,6 +11,7 @@ import argparse
 import asyncio
 import getpass
 import sys
+from datetime import datetime, timezone
 
 import aiosqlite
 
@@ -53,6 +55,17 @@ async def _run(args: argparse.Namespace) -> None:
                 async for row in cur:
                     print(f"{row['username']:<32}  joined {row['created_at'][:10]}  {row['boards']} boards")
             return
+        if args.command == "invite":
+            email = args.email.strip().lower()
+            if email.count("@") != 1 or email[0] == "@" or email[-1] == "@":
+                raise ValueError("That is not an email address.")
+            await db.execute(
+                "INSERT OR IGNORE INTO invites (email, created_at) VALUES (?, ?)",
+                (email, datetime.now(timezone.utc).isoformat()),
+            )
+            await db.commit()
+            print(f"{email} can now sign in with Google or your other provider. No email was sent.")
+            return
         if args.command == "create-user":
             user = await create_user(args.name, _ask_password(args.password_stdin), db)
             print(f"Created {user.username}.")
@@ -79,6 +92,7 @@ def main() -> None:
             cmd.add_argument("--password-stdin", action="store_true", help="read the password from standard input")
         if name == "create-user":
             cmd.add_argument("--claim-boards", action="store_true", help="also take over boards that have no account")
+    sub.add_parser("invite").add_argument("email")
     sub.add_parser("list-users")
     sub.add_parser("backup")
     try:

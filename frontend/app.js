@@ -17,7 +17,8 @@ const CURSOR_COLORS = ['#e03131','#1971c2','#2f9e44','#f08c00','#9c36b5','#09926
 
 // ─── State ────────────────────────────────────────────────────────────────────
 const S = {
-  userId: null, username: null, allowSignup: false,
+  userId: null, username: null, hasPassword: true, linked: [],
+  allowSignup: false, providers: [],
   sent: new Set(),   // ids of events made in this tab
   boardId: null, boardTitle: null, lastSeq: 0,
   elements: new Map(),
@@ -48,13 +49,56 @@ const cvArea  = $('cv')
 async function initAuth() {
   const me = await apiFetch('GET', '/auth/me')
   S.allowSignup = me.allow_signup
-  if (me.user) setUser(me.user)
-  else await requireLogin()
+  S.providers = me.providers
+  for (const p of S.providers) $('login-providers').append(providerBtn(p, 'Continue with ' + p.name, false))
+  $('login-or').hidden = !S.providers.length
+
+  const result = takeAuthResult()
+  if (me.user) {
+    setUser(me.user)
+    if (result) { showAccount(); showAccountMsg(AUTH_RESULTS[result], result === 'linked') }
+    return
+  }
+  const signedIn = requireLogin()
+  if (result) $('login-err').textContent = AUTH_RESULTS[result]
+  await signedIn
+}
+
+// What the server reports in ?auth= after a visit to Google or another provider
+const AUTH_RESULTS = {
+  'linked':      'Connected. You can now use it to sign in.',
+  'taken':       'That account is already connected to a different whiteboard account, or yours already has one connected.',
+  'cancelled':   'Sign-in was cancelled.',
+  'expired':     'That sign-in took too long or was started in another browser. Try again.',
+  'not-invited': 'That account has no access yet. Ask the administrator to invite you.',
+  'failed':      'Sign-in did not work. Try again, or use your password.',
+}
+
+function takeAuthResult() {
+  const result = new URLSearchParams(location.search).get('auth')
+  if (result === null) return null
+  history.replaceState(null, '', location.pathname + location.hash)
+  return Object.hasOwn(AUTH_RESULTS, result) ? result : null
+}
+
+const GOOGLE_LOGO = '<svg viewBox="0 0 48 48" aria-hidden="true"><path fill="#EA4335" d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z"/><path fill="#4285F4" d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z"/><path fill="#FBBC05" d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z"/><path fill="#34A853" d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z"/></svg>'
+
+function providerBtn(provider, label, link) {
+  const b = make('button', 'btn btn-block provider-btn')
+  b.type = 'button'
+  if (provider.id === 'google') b.innerHTML = GOOGLE_LOGO
+  b.append(make('span', '', label))
+  b.addEventListener('click', () => {
+    const query = new URLSearchParams({ board: location.hash.slice(1), ...(link && { link: 'true' }) })
+    location.href = `${API}/auth/oauth/${provider.id}/start?${query}`
+  })
+  return b
 }
 
 function setUser(user) {
   if (S.userId && S.userId !== user.id) { location.reload(); return }   // someone else signed in
   S.userId = user.id; S.username = user.username
+  S.hasPassword = user.has_password; S.linked = user.linked
   $('btn-account').hidden = false
   $('btn-account').textContent = user.username[0].toUpperCase()
   $('btn-account').title = 'Signed in as ' + user.username
@@ -101,35 +145,44 @@ function showLoginMode(signup) {
   $('login-err').textContent = ''
 }
 
+function showAccount() {
+  $('account-name').textContent = S.username
+  $('account-form').reset()
+  showAccountMsg('', true)
+  $('account-password').hidden = $('account-password').disabled = !S.hasPassword
+  $('account-providers').replaceChildren(...S.providers.map(p =>
+    S.linked.includes(p.id) ? make('p', 'modal-sub', `Connected to ${p.name}`)
+                            : providerBtn(p, 'Connect ' + p.name, true)))
+  $('account').showModal()
+}
+
+function showAccountMsg(text, good) {
+  $('account-msg').className = good ? 'form-ok' : 'form-err'
+  $('account-msg').textContent = text
+}
+
 function initAccount() {
   // Browsers let a second Esc close any dialog, so open it again until someone has signed in
   $('login').addEventListener('cancel', e => e.preventDefault())
   $('login').addEventListener('close', () => { if (loginPending) $('login').showModal() })
   $('login-switch').addEventListener('click', () => showLoginMode($('login').dataset.mode !== 'signup'))
 
-  $('btn-account').addEventListener('click', () => {
-    $('account-name').textContent = S.username
-    $('account-msg').textContent = ''
-    $('account-form').reset()
-    $('account').showModal()
-  })
+  $('btn-account').addEventListener('click', showAccount)
   $('account-form').addEventListener('submit', async e => {
     e.preventDefault()
-    const msg = $('account-msg')
     try {
       await apiFetch('POST', '/auth/password', {
         current_password: $('account-old').value, new_password: $('account-new').value,
       })
       $('account-form').reset()
-      msg.className = 'form-ok'; msg.textContent = 'Password changed. Other devices have been signed out.'
-    } catch (err) { msg.className = 'form-err'; msg.textContent = err.message }
+      showAccountMsg('Password changed. Other devices have been signed out.', true)
+    } catch (err) { showAccountMsg(err.message, false) }
   })
   $('account-signout').addEventListener('click', async () => {
-    const msg = $('account-msg')
     try {
       await apiFetch('POST', '/auth/logout')
       location.href = '/'
-    } catch (err) { msg.className = 'form-err'; msg.textContent = 'Could not sign out: ' + err.message }
+    } catch (err) { showAccountMsg('Could not sign out: ' + err.message, false) }
   })
   for (const b of document.querySelectorAll('dialog [data-close]'))
     b.addEventListener('click', () => b.closest('dialog').close())

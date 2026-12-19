@@ -10,6 +10,7 @@ import hashlib
 import hmac
 import os
 import re
+import secrets
 import time
 import uuid
 from collections import defaultdict, deque
@@ -25,9 +26,10 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from starlette.requests import HTTPConnection, Request
 
-from .config import ALGORITHM, SECRET_KEY
+from .config import ALGORITHM, ALLOW_SIGNUP, ALLOWED_EMAIL_DOMAINS, SECRET_KEY
 from .database import get_db
 from .errors import forbidden, too_many_requests, unauthorized
+from .oidc import Identity
 
 COOKIE = "wb_session"
 SESSION_SECONDS = 30 * 24 * 3600
@@ -42,6 +44,7 @@ class User:
     id: str
     username: str
     token_version: int
+    has_password: bool = True  # false for accounts that only sign in through a provider
 
 
 # ---------- Passwords ----------
@@ -109,7 +112,61 @@ async def set_password(user_id: str, password: str, db: aiosqlite.Connection) ->
     await db.commit()
     async with db.execute("SELECT * FROM users WHERE id = ?", (user_id,)) as cur:
         row = await cur.fetchone()
-    return User(row["id"], row["username"], row["token_version"])
+    return _user(row)
+
+
+def _user(row: aiosqlite.Row) -> User:
+    return User(row["id"], row["username"], row["token_version"], bool(row["password_hash"]))
+
+
+# ---------- Accounts at other providers ----------
+
+async def user_for_identity(who: Identity, db: aiosqlite.Connection) -> Optional[User]:
+    async with db.execute(
+        "SELECT users.* FROM identities JOIN users ON users.id = user_id WHERE issuer = ? AND subject = ?",
+        (who.issuer, who.subject),
+    ) as cur:
+        row = await cur.fetchone()
+    return _user(row) if row else None
+
+
+async def link_identity(user_id: str, who: Identity, db: aiosqlite.Connection) -> None:
+    """Raises IntegrityError if either side is already linked to something else."""
+    await db.execute(
+        "INSERT INTO identities (issuer, subject, user_id, email, created_at) VALUES (?, ?, ?, ?, ?)",
+        (who.issuer, who.subject, user_id, who.email, datetime.now(timezone.utc).isoformat()),
+    )
+
+
+async def may_join(who: Identity, db: aiosqlite.Connection) -> bool:
+    if ALLOW_SIGNUP or (who.domain and who.domain in ALLOWED_EMAIL_DOMAINS):
+        return True
+    if not who.email:
+        return False
+    async with db.execute("SELECT 1 FROM invites WHERE email = ?", (who.email,)) as cur:
+        return await cur.fetchone() is not None
+
+
+async def create_user_for_identity(who: Identity, db: aiosqlite.Connection) -> User:
+    base = re.sub(r"[^a-z0-9._-]+", "-", (who.email or "").partition("@")[0].lower() or who.name.lower())
+    base = re.sub(r"^[^a-z0-9]+|[^a-z0-9]+$", "", base)[:24]
+    if len(base) < 3:
+        base = f"user-{base}" if base else "user"
+    for attempt in range(30):
+        # kim, kim2, kim3 ... then a random ending if the name is very popular
+        username = base + ("" if not attempt else str(attempt + 1) if attempt < 20 else "-" + secrets.token_hex(3))
+        user = User("usr_" + uuid.uuid4().hex, username, 0, has_password=False)
+        if await find_user(username, db):
+            continue
+        await db.execute(
+            "INSERT INTO users (id, username, password_hash, token_version, created_at) VALUES (?, ?, '', 0, ?)",
+            (user.id, username, datetime.now(timezone.utc).isoformat()),
+        )
+        await link_identity(user.id, who, db)
+        await db.execute("DELETE FROM invites WHERE email = ?", (who.email,))
+        await db.commit()
+        return user
+    raise RuntimeError("no free username")
 
 
 class _Limiter:
@@ -149,12 +206,12 @@ async def authenticate(conn: HTTPConnection, username: str, password: str, db: a
     _failed_by_address.check(ip)
     row = await find_user(username, db)
     async with _hash_slots:
-        ok = await run_in_threadpool(_matches, password, row["password_hash"] if row else _NO_USER)
-    if not (row and ok):
+        ok = await run_in_threadpool(_matches, password, row["password_hash"] if row and row["password_hash"] else _NO_USER)
+    if not (row and row["password_hash"] and ok):
         _failed_by_name.add(name_key)
         _failed_by_address.add(ip)
         raise unauthorized("Wrong username or password.")
-    return User(row["id"], row["username"], row["token_version"])
+    return _user(row)
 
 
 # ---------- Sessions ----------
@@ -178,7 +235,7 @@ async def user_for_token(token: Optional[str], db: aiosqlite.Connection) -> Opti
         row = await cur.fetchone()
     if not row or row["token_version"] != claims["ver"]:
         return None
-    return User(row["id"], row["username"], row["token_version"])
+    return _user(row)
 
 
 def require_same_origin(conn: HTTPConnection) -> None:
