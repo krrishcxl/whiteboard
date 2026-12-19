@@ -102,6 +102,14 @@ class EventsBatchOut(BaseModel):
     accepted: list[EventAccepted]
 
 
+# ---------- Images ----------
+
+class ImageOut(BaseModel):
+    id: str
+    width: int
+    height: int
+
+
 # ---------- Snapshot ----------
 
 class ElementOut(BaseModel):

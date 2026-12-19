@@ -12,6 +12,7 @@ from .database import init_db, only_server
 from .routers import auth as auth_router
 from .routers import events as ev_router
 from .routers import export as export_router
+from .routers import images as images_router
 from .routers import whiteboards as wb_router
 from .routers import ws as ws_router
 from .security import SecurityMiddleware
@@ -59,6 +60,7 @@ if AI_ENABLED:
 
     app.include_router(draw_router.router, prefix=_PREFIX)
 app.include_router(export_router.router, prefix=_PREFIX)
+app.include_router(images_router.router, prefix=_PREFIX)
 app.include_router(ws_router.router, prefix=_PREFIX)
 
 

@@ -85,7 +85,7 @@ Whiteboard {
 | `stroke`   | points: `[x, y][]`, color, width, opacity, tool (`pen`/`marker`; `eraser` is white paint from older versions) |
 | `shape`    | kind: `rect`/`ellipse`/`line`/`arrow`/`polygon`, x, y, w, h, style |
 | `text`     | x, y, content, font, size, color, bold, italic |
-| `image`    | x, y, w, h, url or inline base64, mime_type |
+| `image`    | x, y, w, h, opacity, image (id from `POST /whiteboards/:id/images`) |
 | `group`    | element_ids: uuid[] |
 | `frame`    | x, y, w, h, label — logical grouping / slide |
 

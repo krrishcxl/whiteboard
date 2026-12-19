@@ -208,9 +208,9 @@ function initAccount() {
 
 async function apiFetch(method, path, body, { timeout } = {}) {
   const res = await fetch(API + path, {
-    method, headers: { 'Content-Type': 'application/json' },
+    method, headers: { 'Content-Type': body instanceof Blob ? body.type : 'application/json' },
     signal: timeout ? AbortSignal.timeout(timeout) : undefined,
-    body: body ? JSON.stringify(body) : undefined,
+    body: body && !(body instanceof Blob) ? JSON.stringify(body) : body,
   })
   if (res.status === 401 && !path.startsWith('/auth/')) {
     await requireLogin()   // the session has ended; carry on once signed in again
@@ -518,6 +518,7 @@ function renderEl(ctx, el) {
   if (el.type === 'stroke') drawStroke(ctx, el.data)
   else if (el.type === 'shape')  drawShape(ctx, el.data)
   else if (el.type === 'text')   drawText(ctx, el.data)
+  else if (el.type === 'image')  drawPicture(ctx, el.data)
   ctx.restore()
 }
 
@@ -593,6 +594,33 @@ function drawText(ctx, d) {
   d.content.split('\n').forEach((line, i) => ctx.fillText(line, d.x, d.y + (i + 1) * lh))
 }
 
+// Pictures are fetched when first drawn; a grey box holds their place until then
+const pictures = new Map()   // image id → { img, ready, done, tries }
+
+function loadPicture(id) {
+  let p = pictures.get(id)
+  if (p) return p
+  p = { img: new Image(), ready: false, tries: 0 }
+  pictures.set(id, p)
+  const src = `${API}/whiteboards/${S.boardId}/images/${encodeURIComponent(id)}`
+  p.done = new Promise(done => {
+    p.img.onload = () => { p.ready = true; done(); if (pictures.get(id) === p) renderAll() }
+    p.img.onerror = () => {
+      done()
+      if (++p.tries < 5) setTimeout(() => { if (pictures.get(id) === p) p.img.src = src + '?try=' + p.tries }, 2000 * p.tries)
+    }
+  })
+  p.img.src = src
+  return p
+}
+
+function drawPicture(ctx, d) {
+  const p = loadPicture(d.image)
+  if (p.ready) { ctx.drawImage(p.img, d.x, d.y, d.w, d.h); return }
+  ctx.fillStyle = '#e9ecef'
+  ctx.fillRect(d.x, d.y, d.w, d.h)
+}
+
 // ─── Camera helpers ───────────────────────────────────────────────────────────
 function worldPt(e) {
   const r = overCvs.getBoundingClientRect()
@@ -630,6 +658,7 @@ function unionBox(boxes) {
 function geomBox(el) {
   const d = el.data
   if (el.type === 'stroke') return d.points?.length ? unionBox(d.points.map(([x, y]) => ({ x, y, w: 0, h: 0 }))) : null
+  if (el.type === 'image') return { x: d.x, y: d.y, w: d.w, h: d.h }
   if (el.type === 'shape' && ['rect', 'ellipse', 'line', 'arrow'].includes(d.kind))
     return { x: Math.min(d.x, d.x + d.w), y: Math.min(d.y, d.y + d.h), w: Math.abs(d.w), h: Math.abs(d.h) }
   if (el.type === 'text') {
@@ -645,7 +674,7 @@ function geomBox(el) {
 
 function elBounds(el) {
   const b = geomBox(el), d = el.data
-  if (!b || el.type === 'text') return b
+  if (!b || el.type === 'text' || el.type === 'image') return b
   const pad = (d.style?.width ?? d.width ?? 2) / 2 + (isLine(el) ? 6 : 0)
   return { x: b.x - pad, y: b.y - pad, w: b.w + pad * 2, h: b.h + pad * 2 }
 }
@@ -689,7 +718,7 @@ function touches(el, a, b, r) {
   if (!box || Math.max(a[0], b[0]) < box.x - r || Math.min(a[0], b[0]) > box.x + box.w + r
            || Math.max(a[1], b[1]) < box.y - r || Math.min(a[1], b[1]) > box.y + box.h + r) return false
   const pts = outline(el)
-  if ((el.type === 'text' || getFill(el) !== 'transparent') && inside(a, pts)) return true
+  if ((el.type === 'text' || el.type === 'image' || getFill(el) !== 'transparent') && inside(a, pts)) return true
   if (el.type !== 'text') r += (el.data.style?.width ?? el.data.width ?? 2) / 2
   if (pts.length === 1) return pointSegDist(pts[0], a, b) <= r
   return pts.some((p, i) => i && segDist(a, b, pts[i - 1], p) <= r)
@@ -718,7 +747,7 @@ function selectionFrame() {
   }
   const pad = 6 / S.cam.scale, b = unionBox(els.map(elBounds))
   const box = { x: b.x - pad, y: b.y - pad, w: b.w + pad * 2, h: b.h + pad * 2 }
-  const uniform = els.length > 1 || els[0].type === 'text'   // these keep their proportions
+  const uniform = els.length > 1 || ['text', 'image'].includes(els[0].type)   // these keep their proportions
   const handles = Object.entries(HANDLES)
     .filter(([, [fx, fy]]) => fx !== .5 && fy !== .5 || !uniform && (fx === .5 ? box.w : box.h) * S.cam.scale > 48)
     .map(([name, [fx, fy]]) => [name, box.x + box.w * fx, box.y + box.h * fy])
@@ -799,11 +828,12 @@ function drawSelectionOverlay() {
 }
 
 // ─── Eraser ───────────────────────────────────────────────────────────────────
-// Rubs out the part of a pen line it touches; anything else it touches goes entirely
+// Rubs out the part of a pen line it touches; anything else it touches goes entirely.
+// Pictures stay, so notes drawn on one can be erased.
 function eraseTo(to) {
   const { last, pieces } = S.erase, r = S.eraserWidth / 2 / S.cam.scale
   for (const el of liveEls()) {
-    if (isEraserMark(el)) continue
+    if (isEraserMark(el) || el.type === 'image') continue
     const d = el.data, left = pieces.get(el.element_id)
     if (!left && !touches(el, last, to, r)) continue
     const line = el.type === 'stroke' && getFill(el) === 'transparent'
@@ -1234,7 +1264,7 @@ function openText(x, y, el = null) {
 const CLIP_TYPE = 'application/x-whiteboard'
 const paste = { at: '', times: 0 }
 
-// Adds copies of elements, moved by dx, dy, and selects them
+// Adds copies of elements, moved by dx, dy, and selects them unless someone is busy drawing or typing
 function addCopies(els, dx, dy) {
   let z_index = topZ()
   const changes = els.map(({ type, data }) => {
@@ -1243,8 +1273,10 @@ function addCopies(els, dx, dy) {
     else { d.x += dx; d.y += dy }
     return { element_id: newId(), before: null, after: { type, z_index: z_index++, data: d } }
   })
-  selectTool('select')
-  S.selected = new Set(changes.map(c => c.element_id))
+  if (!ptr.active && !textBox) {
+    selectTool('select')
+    S.selected = new Set(changes.map(c => c.element_id))
+  }
   record(changes)
 }
 
@@ -1265,14 +1297,19 @@ function readClip(text) {
   try { els = JSON.parse(text) } catch { return [] }
   return (Array.isArray(els) ? els : []).filter(Boolean).slice(0, 5000).filter(({ type, data: d }) => d && (
     type === 'stroke' ? Array.isArray(d.points) && d.points.length && d.points.every(p => Array.isArray(p) && num(p[0]) && num(p[1]))
+    : type === 'image' ? [d.x, d.y, d.w, d.h].every(num) && d.w > 0 && d.h > 0 && /^img_[0-9a-f]{32}$/.test(d.image)
     : num(d.x) && num(d.y) && (type === 'text' ? typeof d.content === 'string' : type === 'shape' && SHAPES.includes(d.kind) && num(d.w) && num(d.h))))
 }
 
-function pasteEls(els) {
+// Where the mouse is, or the middle of the view
+function pasteSpot() {
+  const [w, h] = viewSize(), r = overCvs.getBoundingClientRect()
+  return worldPt(ptr.at ?? { clientX: r.left + w / 2, clientY: r.top + h / 2 })
+}
+
+function pasteEls(els, [tx, ty] = pasteSpot()) {
   if (!els.length) return
   finishEdit()
-  const [w, h] = viewSize(), r = overCvs.getBoundingClientRect()
-  const [tx, ty] = worldPt(ptr.at ?? { clientX: r.left + w / 2, clientY: r.top + h / 2 })
   const at = [tx, ty].join()
   paste.times = at === paste.at ? paste.times + 1 : 0   // step along rather than stacking up
   paste.at = at
@@ -1287,7 +1324,7 @@ function initClipboard() {
     if (!ready(e) || !els.length || !getSelection().isCollapsed) return false
     e.preventDefault()
     finishEdit()
-    e.clipboardData.setData(CLIP_TYPE, JSON.stringify(els.map(({ type, data }) => ({ type, data }))))
+    e.clipboardData.setData(CLIP_TYPE, JSON.stringify(els.map(({ type, data }) => ({ type, data, board: S.boardId }))))
     e.clipboardData.setData('text/plain', els.filter(el => el.type === 'text').map(el => el.data.content).join('\n'))
     return true
   }
@@ -1297,10 +1334,107 @@ function initClipboard() {
     if (!ready(e)) return
     e.preventDefault()
     const els = e.clipboardData.getData(CLIP_TYPE)
-    if (els) { pasteEls(readClip(els)); return }
+    if (els) { pasteClip(readClip(els)); return }
+    // Word and Excel offer a picture of copied text as well; there, the text is what is wanted
+    const files = [...e.clipboardData.files], written = e.clipboardData.getData('text/html') && e.clipboardData.getData('text/plain').trim()
+    if (files.length && !written) { addImages(files); return }
     const content = e.clipboardData.getData('text/plain').replace(/\r\n?/g, '\n').replace(/\t/g, '    ').trimEnd().slice(0, 10000)
     if (content.trim()) pasteEls([{ type: 'text', data: { x: 0, y: 0, content, size: S.textSize, color: S.color, font: 'sans-serif', opacity: S.opacity } }])
   })
+}
+
+// ─── Pictures ─────────────────────────────────────────────────────────────────
+const UPLOAD_TYPES = ['image/png', 'image/jpeg', 'image/webp', 'image/gif'], UPLOAD_MAX = 20 * 1024 * 1024
+let noticeTimer = null
+
+function showNotice(text, error = false) {
+  clearTimeout(noticeTimer)
+  $('notice').textContent = text
+  $('notice').hidden = !text
+  $('notice').classList.toggle('error', error)
+  if (error) noticeTimer = setTimeout(() => showNotice(''), 8000)
+}
+
+// Other formats this browser can open, such as iPhone photos in Safari, and very large files are sent as JPEG
+async function uploadable(file) {
+  if (UPLOAD_TYPES.includes(file.type) && file.size <= UPLOAD_MAX) return file
+  let bmp
+  try { bmp = await createImageBitmap(file) } catch { throw new Error('This browser cannot open that kind of image. Try a PNG or JPEG.') }
+  const k = Math.min(1, 2560 / Math.max(bmp.width, bmp.height)), cvs = document.createElement('canvas')
+  cvs.width = Math.max(1, Math.round(bmp.width * k)); cvs.height = Math.max(1, Math.round(bmp.height * k))
+  const ctx = cvs.getContext('2d')
+  ctx.fillStyle = '#ffffff'; ctx.fillRect(0, 0, cvs.width, cvs.height)
+  ctx.drawImage(bmp, 0, 0, cvs.width, cvs.height)
+  return new Promise((done, fail) => cvs.toBlob(b => b ? done(b) : fail(new Error('The image could not be read.')), 'image/jpeg', 0.9))
+}
+
+const uploadImage = async (boardId, file) =>
+  apiFetch('POST', `/whiteboards/${boardId}/images`, await uploadable(file), { timeout: 120000 })
+
+const uploadProblem = e => e.status ? e.message : e.name === 'TypeError' || e.name === 'TimeoutError' ? 'The server cannot be reached.' : e.message
+
+// Uploads files and puts them side by side around a point on the board
+async function addImages(files, spot = pasteSpot()) {
+  const boardId = S.boardId
+  const images = files.filter(f => f.type.startsWith('image/') || /\.hei[cf]$/i.test(f.name)).slice(0, 20)
+  if (!boardId || !files.length) return
+  if (!images.length) { showNotice('Only images can be added to a board.', true); return }
+  showNotice(images.length > 1 ? `Adding ${images.length} images…` : 'Adding image…')
+  const els = [], [w, h] = viewSize(), scale = S.cam.scale
+  let problem = '', x = 0
+  for (const file of images) {
+    try {
+      const { id, width, height } = await uploadImage(boardId, file)
+      const k = Math.min(1, w * 0.6 / width, h * 0.6 / height) / scale   // all of it in view
+      els.push({ type: 'image', data: { x, y: 0, w: r2(width * k), h: r2(height * k), image: id, opacity: 1 } })
+      x += width * k + 20 / scale
+    } catch (e) { problem = uploadProblem(e) }
+    if (S.boardId !== boardId) { showNotice(''); return }   // moved on to another board
+  }
+  showNotice(problem && 'Not added: ' + problem, true)
+  pasteEls(els, spot)
+}
+
+// Pictures belong to a board, so ones copied from another board are added to this one first
+async function pasteClip(els) {
+  const boardId = S.boardId, spot = pasteSpot(), copies = new Map()
+  const foreign = els.filter(el => el.type === 'image' && el.board !== boardId)
+  if (!foreign.length) { pasteEls(els); return }
+  showNotice('Adding images…')
+  let problem = ''
+  for (const { board, data: { image } } of foreign) {
+    if (copies.has(image)) continue
+    copies.set(image, null)
+    try {
+      if (!/^wb_[0-9a-f]+$/.test(board)) throw new Error('The image could not be read.')
+      const res = await fetch(`${API}/whiteboards/${board}/images/${image}`)
+      if (!res.ok) throw new Error('You no longer have access to the board it came from.')
+      copies.set(image, (await uploadImage(boardId, await res.blob())).id)
+    } catch (e) { problem = uploadProblem(e) }
+    if (S.boardId !== boardId) { showNotice(''); return }
+  }
+  showNotice(problem && 'Some images were not added: ' + problem, true)
+  pasteEls(els.map(el => foreign.includes(el) ? { ...el, data: { ...el.data, image: copies.get(el.data.image) } } : el)
+    .filter(el => el.type !== 'image' || el.data.image), spot)
+}
+
+function initImages() {
+  const input = $('image-in')
+  $('btn-image').addEventListener('click', () => { closePopups(); input.click() })
+  input.addEventListener('change', () => { addImages([...input.files]); input.value = '' })
+
+  // Files can be dropped on the board; anywhere else, stop the browser from opening them instead of the app
+  const drop = e => {
+    if (!e.dataTransfer?.types.includes('Files')) return
+    e.preventDefault()
+    const onBoard = S.boardId && $('home').hidden && !!e.target.closest?.('#cv')
+    e.dataTransfer.dropEffect = onBoard ? 'copy' : 'none'
+    cvArea.classList.toggle('dropping', onBoard && e.type === 'dragover')
+    if (onBoard && e.type === 'drop') addImages([...e.dataTransfer.files], worldPt(e))
+  }
+  document.addEventListener('dragover', drop)
+  document.addEventListener('drop', drop)
+  document.addEventListener('dragleave', e => { if (!e.relatedTarget) cvArea.classList.remove('dropping') })
 }
 
 // ─── Arranging ────────────────────────────────────────────────────────────────
@@ -1740,6 +1874,7 @@ async function loadBoard(ref) {
     cancelGesture()
     const switched = S.boardId !== wb.id
     S.boardId = wb.id; S.slug = wb.slug; S.owned = wb.owner_id === S.userId
+    if (switched) pictures.clear()
     S.elements.clear(); S.undoStack = []; S.redoStack = []; S.selected.clear(); clearOver()
     $('cursors').replaceChildren()
     for (const el of snap.elements) S.elements.set(el.element_id, el)
@@ -2082,6 +2217,7 @@ function renderExport() {
 async function exportImage() {
   const btn = $('btn-export')
   try {
+    await Promise.all(liveEls().filter(el => el.type === 'image').map(el => loadPicture(el.data.image).done))
     const cvs = renderExport()
     const blob = cvs && await new Promise(done => cvs.toBlob(done, 'image/png'))
     if (!blob) throw new Error('could not create the image')
@@ -2150,6 +2286,7 @@ document.addEventListener('keydown', e => {
   }
   if (e.key === ']') { arrange(true); return }
   if (e.key === '[') { arrange(false); return }
+  if (e.key.toLowerCase() === 'i') { $('image-in').click(); return }
   if (e.key === '?') { $('keys').showModal(); return }
   const t = TOOL_KEYS[e.key.toLowerCase()]
   if (t) { e.preventDefault(); selectTool(t) }   // or the letter would land in a text box
@@ -2208,6 +2345,7 @@ function getFill(el) { return (el.type === 'shape' ? el.data.style?.fill : el.da
 const styled = () => selectedLive().map(eid => S.elements.get(eid)).filter(el => geomBox(el) && !isEraserMark(el))
 
 function canStyle(el, key) {
+  if (el.type === 'image') return key === 'opacity'
   if (key === 'fill') return canFill(el)
   if (key === 'textSize') return el.type === 'text'
   return key === 'strokeWidth' || key === 'markerWidth' ? el.type !== 'text' : true
@@ -2234,9 +2372,9 @@ function withStyle(el, key, v) {
 function currentProps() {
   const els = styled()
   if (!els.length) return [S.selected.size ? [] : TOOL_PROPS[S.tool], null]
-  const line = els.find(el => el.type !== 'text')
+  const line = els.find(el => canStyle(el, 'strokeWidth'))
   const size = !line ? 'textSize' : line.data.tool === 'marker' ? 'markerWidth' : 'strokeWidth'
-  return [['color', ...(els.some(canFill) ? ['fill'] : []), size, 'opacity'], els]
+  return [['color', 'fill', size, 'opacity'].filter(key => els.some(el => canStyle(el, key))), els]
 }
 
 // Restyles the selection, and whatever is drawn next
@@ -2387,6 +2525,7 @@ watchDensity()
 async function init() {
   initTools()
   initClipboard()
+  initImages()
   resizeCvs()
 
   initChat()

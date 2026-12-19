@@ -11,6 +11,7 @@ from ..database import get_db
 from ..db_helpers import get_whiteboard
 from ..render import MAX_SIDE, render_png, render_svg
 from .events import load_elements
+from .images import image_ids, load_images
 
 router = APIRouter(prefix="/whiteboards", tags=["export"])
 
@@ -50,10 +51,11 @@ async def export_board(
     elements_map, seq = await load_elements(wb["id"], db)
     elements = list(elements_map.values())
     async with _slots:
+        images = await load_images(wb["id"], image_ids(elements), db)
         if format == "svg":
-            content, view = await run_in_threadpool(render_svg, elements)
+            content, view = await run_in_threadpool(render_svg, elements, images)
         else:
-            content, view = await run_in_threadpool(render_png, elements, scale, max_side)
+            content, view = await run_in_threadpool(render_png, elements, scale, max_side, images)
 
     name = re.sub(r"[^A-Za-z0-9_-]+", "-", wb["slug"]).strip("-") or "whiteboard"
     return Response(

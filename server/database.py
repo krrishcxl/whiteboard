@@ -71,6 +71,17 @@ CREATE TABLE IF NOT EXISTS events (
     UNIQUE(whiteboard_id, seq)
 );
 
+-- Pictures on boards. They never change, and stay so that deleting one can be undone
+CREATE TABLE IF NOT EXISTS images (
+    id             TEXT PRIMARY KEY,
+    whiteboard_id  TEXT NOT NULL,
+    media_type     TEXT NOT NULL,
+    data           BLOB NOT NULL,
+    created_by     TEXT NOT NULL,
+    created_at     TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_images_wb ON images(whiteboard_id);
 CREATE INDEX IF NOT EXISTS idx_events_wb_seq ON events(whiteboard_id, seq);
 CREATE INDEX IF NOT EXISTS idx_events_wb_ts  ON events(whiteboard_id, ts);
 """

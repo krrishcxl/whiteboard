@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, interactive-widget=resizes-content">
   <title>Whiteboard AI</title>
-  <link rel="stylesheet" href="/static/style.css?v=3">
+  <link rel="stylesheet" href="/static/style.css?v=4">
 </head>
 <body data-chat="off">
 <div id="app">
@@ -34,11 +34,14 @@
       <textarea id="text-in" spellcheck="false" rows="1"></textarea>
     </div>
     <div id="cursors"></div>
-    <div id="save-bar" role="status" hidden>
-      <span id="save-msg"></span>
-      <button class="btn btn-sm" id="save-btn"></button>
+    <div id="top-stack">
+      <div id="save-bar" role="status" hidden>
+        <span id="save-msg"></span>
+        <button class="btn btn-sm" id="save-btn"></button>
+      </div>
+      <div id="notice" role="status" hidden></div>
+      <button class="btn" id="btn-back" hidden>Back to your drawing</button>
     </div>
-    <button class="btn" id="btn-back" hidden>Back to your drawing</button>
 
     <div id="view-bar" class="bar" role="toolbar" aria-label="History and zoom">
       <button class="tbtn" id="btn-undo" data-tip="Undo" aria-label="Undo"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M8 5L4 9l4 4M4 9h10a6 6 0 010 12h-3"/></svg></button>
@@ -85,6 +88,8 @@
           <button class="tbtn" data-tool="arrow" data-tip="Arrow" data-key="A" aria-label="Arrow" aria-pressed="false"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 19L19 5M10 5h9v9"/></svg></button>
         </div>
         <button class="tbtn" data-tool="text" data-tip="Text" data-key="T" aria-label="Text" aria-pressed="false"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 7V5h14v2M12 5v14M9 19h6"/></svg></button>
+        <button class="tbtn" id="btn-image" data-tip="Image" data-key="I" aria-label="Image"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="8.5" cy="9.5" r="1.5"/><path d="M21 16l-5-5L6 20"/></svg></button>
+        <input type="file" id="image-in" accept="image/*" multiple hidden>
         <span class="tsep"></span>
         <button class="tbtn" id="btn-style" aria-label="Style" aria-expanded="false" aria-controls="props"><i id="style-dot"></i></button>
       </div>
@@ -191,7 +196,8 @@
     <dt>Select / hand</dt><dd>V / H</dd>
     <dt>Pen / marker / eraser</dt><dd>P / M / E</dd>
     <dt>Rectangle / ellipse</dt><dd>R / O</dd>
-    <dt>Line / arrow / text</dt><dd>L / A / T</dd>
+    <dt>Line / arrow</dt><dd>L / A</dd>
+    <dt>Text / image</dt><dd>T / I</dd>
     <dt>Keep a shape tool on</dt><dd>Double-click it</dd>
     <dt>Move around</dt><dd>Scroll, or Space + drag</dd>
     <dt>Zoom</dt><dd>Pinch, or Ctrl/⌘ + scroll</dd>
@@ -210,6 +216,6 @@
   <div class="dlg-row"><button type="button" class="btn btn-primary" data-close>Close</button></div>
 </dialog>
 
-<script src="/static/app.js?v=3"></script>
+<script src="/static/app.js?v=4"></script>
 </body>
 </html>

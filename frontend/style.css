@@ -196,17 +196,7 @@ button { touch-action: manipulation; }  /* no double-tap zoom */
 .swatch.custom { background: conic-gradient(#f03e3e, #fcc419, #40c057, #22b8cf, #4c6ef5, #be4bdb, #f03e3e); }
 .swatch.custom input { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer; }
 
-#btn-back {
-  position: absolute;
-  top: 64px;
-  left: 50%;
-  transform: translateX(-50%);
-  z-index: 5;
-  padding: 9px 16px;
-  border-radius: 20px;
-  font-size: 13px;
-  box-shadow: var(--shadow);
-}
+#btn-back { padding: 9px 16px; border-radius: 20px; font-size: 13px; box-shadow: var(--shadow); }
 
 /* ── Generic buttons ──────────────────── */
 .btn {
@@ -270,17 +260,23 @@ button { touch-action: manipulation; }  /* no double-tap zoom */
 }
 
 /* Shown while changes are not reaching the server */
-#save-bar {
+#top-stack {
   position: absolute;
   top: 12px;
-  left: 50%;
-  transform: translateX(-50%);
+  left: 12px;
+  right: 12px;
   z-index: 6;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  pointer-events: none;
+}
+#top-stack > * { pointer-events: auto; max-width: 100%; }
+#save-bar, #notice {
   display: flex;
   align-items: center;
   gap: 10px;
-  width: max-content;
-  max-width: calc(100% - 24px);
   padding: 8px 8px 8px 14px;
   border: 1px solid #f0b429;
   border-radius: var(--radius);
@@ -288,6 +284,10 @@ button { touch-action: manipulation; }  /* no double-tap zoom */
   box-shadow: var(--shadow);
   cursor: default;
 }
+#notice { padding: 9px 14px; border-color: var(--border); background: var(--panel); }
+#notice.error { border-color: #e53935; background: #fdecea; }
+#notice[hidden] { display: none; }
+#cv.dropping::after { content: ''; position: absolute; inset: 6px; z-index: 7; border: 3px dashed var(--accent); border-radius: 10px; pointer-events: none; }
 #save-bar[hidden] { display: none; }
 #save-bar.error   { border-color: #e53935; background: #fdecea; }
 
@@ -324,7 +324,8 @@ button { touch-action: manipulation; }  /* no double-tap zoom */
 }
 
 /* Not enough width to keep the zoom bar beside the tools */
-@container (max-width: 1040px) {
+@container (max-width: 1090px) {
+  #top-stack { top: 72px; }
   #view-bar { top: 12px; bottom: auto; }
   #view-bar .tbtn[data-tip]:hover::after { top: calc(100% + 10px); bottom: auto; }
 }
@@ -344,6 +345,10 @@ button { touch-action: manipulation; }  /* no double-tap zoom */
   .prop input[type=range] { height: 30px; }
 }
 #style-dot { width: 22px; height: 22px; border-radius: 50%; border: 1px solid rgba(0,0,0,.2); }
+
+@container (max-width: 380px) {
+  #tools .tbtn { min-width: 35px; }
+}
 
 /* ── Chat panel ───────────────────────── */
 #chat {

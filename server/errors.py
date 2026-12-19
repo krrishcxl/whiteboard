@@ -13,6 +13,10 @@ def too_many_requests(message: str) -> HTTPException:
     return _err(429, "RATE_LIMITED", message)
 
 
+def too_large(message: str) -> HTTPException:
+    return _err(413, "TOO_LARGE", message)
+
+
 def not_found(resource: str = "Resource") -> HTTPException:
     return _err(404, "NOT_FOUND", f"{resource} not found.")
 

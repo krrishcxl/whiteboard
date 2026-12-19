@@ -4,6 +4,7 @@ Elements posted through the API are not validated, so anything malformed is skip
 """
 from __future__ import annotations
 
+import base64
 import io
 import math
 import re
@@ -23,6 +24,7 @@ _DEFAULT_COLOR = "#1e1e1e"
 
 RGBA = tuple[int, int, int, int]
 Box = tuple[float, float, float, float]  # left, top, right, bottom
+Images = dict[str, tuple[bytes, str]]  # id -> (file, media type)
 
 # family -> font files as (path, index) for regular, bold, italic, bold italic
 _MAC = "/System/Library/Fonts/"
@@ -51,7 +53,7 @@ _WIDE_COVERAGE = [_ARIAL + " Unicode.ttf", "/usr/share/fonts/opentype/noto/NotoS
 @dataclass
 class _Item:
     """An element reduced to what is needed to paint it."""
-    kind: str  # path | rect | ellipse | arrow | text
+    kind: str  # path | rect | ellipse | arrow | text | image
     points: list[tuple[float, float]]  # rect/ellipse: two corners; text: its origin
     stroke: RGBA
     fill: Optional[RGBA] = None
@@ -63,6 +65,7 @@ class _Item:
     family: str = "sans-serif"
     bold: bool = False
     italic: bool = False
+    image: tuple[bytes, str] = (b"", "")  # file, media type
 
 
 def _num(v: Any) -> bool:
@@ -82,7 +85,7 @@ def _color(v: Any) -> Optional[RGBA]:
         return None  # includes "transparent"
 
 
-def _read(el: dict[str, Any]) -> Optional[_Item]:
+def _read(el: dict[str, Any], images: Images) -> Optional[_Item]:
     d = el.get("data")
     if not isinstance(d, dict):
         return None
@@ -104,6 +107,12 @@ def _read(el: dict[str, Any]) -> Optional[_Item]:
     x, y = d.get("x"), d.get("y")
     if not (_num(x) and _num(y)):
         return None
+
+    if el.get("type") == "image":
+        w, h, image = d.get("w"), d.get("h"), d.get("image")
+        if not (_num(w) and _num(h) and w > 0 and h > 0 and isinstance(image, str) and image in images):
+            return None
+        return _Item("image", [(x, y), (x + w, y + h)], color, width=0, opacity=opacity, image=images[image])
 
     if el.get("type") == "shape":
         w, h, kind = d.get("w"), d.get("h"), d.get("kind")
@@ -184,9 +193,9 @@ def _bounds(item: _Item) -> Box:
     return min(xs) - half, min(ys) - half, max(xs) + half, max(ys) + half
 
 
-def _prepare(elements: list[dict[str, Any]]) -> tuple[list[_Item], Box]:
+def _prepare(elements: list[dict[str, Any]], images: Images) -> tuple[list[_Item], Box]:
     live = sorted((el for el in elements if not el.get("deleted")), key=lambda el: el.get("z_index") or 0)
-    items = [item for el in live if (item := _read(el))]
+    items = [item for el in live if (item := _read(el, images))]
     # Eraser marks are white paint, so they do not extend the picture
     boxes = [_bounds(i) for i in items if not i.eraser] or [_bounds(i) for i in items]
     if not boxes:
@@ -225,11 +234,22 @@ def _paint(draw: ImageDraw.ImageDraw, item: _Item, left: float, top: float, k: f
             draw.polygon(at(_arrow_head(item)), fill=item.stroke)
 
 
+def _paste(img: Image.Image, item: _Item, left: float, top: float, k: float) -> None:
+    (x1, y1), (x2, y2) = item.points
+    box = round((x1 - left) * k), round((y1 - top) * k), round((x2 - left) * k), round((y2 - top) * k)
+    size = max(1, box[2] - box[0]), max(1, box[3] - box[1])
+    picture = Image.open(io.BytesIO(item.image[0]))
+    picture.draft("RGB", size)
+    picture = picture.convert("RGBA").resize(size, reducing_gap=2)
+    mask = picture.getchannel("A").point(lambda a: round(a * item.opacity))
+    img.paste(picture.convert("RGB"), box[:2], mask)
+
+
 def render_png(
-    elements: list[dict[str, Any]], scale: float = 1, max_side: int = MAX_SIDE
+    elements: list[dict[str, Any]], scale: float = 1, max_side: int = MAX_SIDE, images: Optional[Images] = None
 ) -> tuple[bytes, dict[str, float]]:
     """Return (png, {"x", "y", "scale"}); board x = image x / scale + x, and likewise for y."""
-    items, (left, top, right, bottom) = _prepare(elements)
+    items, (left, top, right, bottom) = _prepare(elements, images or {})
     w, h = right - left, bottom - top
     scale = min(scale, max_side / w, max_side / h, math.sqrt(MAX_AREA / (w * h)))
     out_w, out_h = max(1, int(w * scale)), max(1, int(h * scale))
@@ -240,6 +260,9 @@ def render_png(
     img = Image.new("RGB", (out_w * ss, out_h * ss), "white")
     draw = ImageDraw.Draw(img)
     for item in items:
+        if item.kind == "image":
+            _paste(img, item, left, top, k)
+            continue
         if item.opacity == 1 and item.stroke[3] == 255 and (not item.fill or item.fill[3] == 255):
             _paint(draw, item, left, top, k)
             continue
@@ -272,8 +295,8 @@ def _css(name: str, color: Optional[RGBA], opacity: float) -> str:
     return f' {name}="#%02x%02x%02x"' % color[:3] + (f' {name}-opacity="{alpha:.3g}"' if alpha < 1 else "")
 
 
-def render_svg(elements: list[dict[str, Any]]) -> tuple[bytes, dict[str, float]]:
-    items, (left, top, right, bottom) = _prepare(elements)
+def render_svg(elements: list[dict[str, Any]], images: Optional[Images] = None) -> tuple[bytes, dict[str, float]]:
+    items, (left, top, right, bottom) = _prepare(elements, images or {})
     w, h = _n(right - left), _n(bottom - top)
     out = [
         f'<svg xmlns="http://www.w3.org/2000/svg" width="{w}" height="{h}"'
@@ -281,6 +304,13 @@ def render_svg(elements: list[dict[str, Any]]) -> tuple[bytes, dict[str, float]]
         f'<rect x="{_n(left)}" y="{_n(top)}" width="{w}" height="{h}" fill="#ffffff"/>',
     ]
     for item in items:
+        if item.kind == "image":
+            (x1, y1), (x2, y2) = item.points
+            file, media_type = item.image
+            out.append(f'<image x="{_n(x1)}" y="{_n(y1)}" width="{_n(x2 - x1)}" height="{_n(y2 - y1)}"'
+                       f' opacity="{item.opacity:.3g}" preserveAspectRatio="none"'
+                       f' href="data:{media_type};base64,{base64.b64encode(file).decode()}"/>')
+            continue
         paint = _css("fill", item.fill, item.opacity) + _css("stroke", item.stroke, item.opacity)
         paint += f' stroke-width="{_n(item.width)}"'
         if item.kind == "text":

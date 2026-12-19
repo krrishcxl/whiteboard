@@ -39,6 +39,8 @@ ELEMENT DATA
           rect/ellipse: x,y is the top-left corner. line/arrow: x,y is the start, w,h the delta to the end.
   text:   {"x":0,"y":0,"content":"text","size":18,"color":"#hex","font":"sans-serif","bold":false,"italic":false}
           x,y is the top-left corner.
+  image:  {"image":"<id>","x":0,"y":0,"w":10,"h":10,"opacity":1.0} - a picture someone added.
+          You cannot see or create pictures, but can move, resize, reorder or delete them when asked.
 
 RULES
   - x grows right, y grows DOWN. All numbers must be literal JSON numbers, not expressions.
@@ -194,6 +196,9 @@ def _valid_data(kind: Any, d: Any) -> bool:
     elif kind == "text":
         if not isinstance(d.get("content"), str) or not (_num(d.get("x")) and _num(d.get("y"))):
             return False
+    elif kind == "image":
+        if not isinstance(d.get("image"), str) or not all(_num(d.get(k)) for k in ("x", "y", "w", "h")):
+            return False
     else:
         return False
     return all(s is None or isinstance(s, str) for s in strings) and all(
@@ -264,7 +269,7 @@ def plan_changes(
 
         if etype == "element.create":
             p = _normalise(p)
-            if not _valid_data(p.get("type"), p.get("data")):
+            if p.get("type") == "image" or not _valid_data(p.get("type"), p.get("data")):
                 continue
             eid = "ai-" + uuid.uuid4().hex
             if isinstance(p.get("element_id"), str):

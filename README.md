@@ -190,11 +190,18 @@ Open `http://localhost:8000` after starting the server.
 | `M` | Marker (semi-transparent) |
 | `E` | Eraser: rubs out the part of a pen line it touches; shapes, text and filled drawings are removed whole |
 | `R` / `O` / `L` / `A` | Rectangle, ellipse, line, arrow |
+| `I` | Image: choose files to add |
 | `T` | Text: click empty space to type, or existing text to edit it |
 
 After a shape or text, the tool goes back to Select. Double-click a tool to keep it on.
 
 The canvas has no edges. Scroll to move, pinch or `Ctrl`/`Cmd`+scroll to zoom. If nothing is in view, **Back to your drawing** appears.
+
+### Images
+
+Paste an image, drop files on the board, or press `I` to choose some. PNG, JPEG, WebP and GIF (first frame) work, up to 20 MB each; others are converted if the browser can open them. The server keeps a copy of at most 2560 pixels on the longest side, without hidden data such as a photo's location. Each board can hold 200 MB.
+
+Images are stored in the database, so access and backups cover them. They do make every backup larger: lower `BACKUP_KEEP` if space is short. The eraser leaves images alone; select one to delete it.
 
 ### Style
 
@@ -371,6 +378,8 @@ curl -X POST http://localhost:8000/api/v1/auth/token \
 | `GET`  | `/whiteboards/:id/events`   | Event log with filtering             |
 | `POST` | `/whiteboards/:id/events`   | Append events (draw / modify canvas) |
 | `POST` | `/whiteboards/:id/draw`     | Draw from a chat `prompt` using AI (only with `AI_ENABLED=true`) |
+| `POST` | `/whiteboards/:id/images`   | Store an image; the request body is the file itself |
+| `GET`  | `/whiteboards/:id/images/:image_id` | A stored image |
 | `GET`  | `/whiteboards/:id/export`   | Whole board as a PNG or SVG image; `max_side=480` for a preview |
 
 **Event log query params:**
@@ -387,6 +396,8 @@ curl -X POST http://localhost:8000/api/v1/auth/token \
 | `cursor`    | Opaque pagination cursor from previous response |
 
 ### Export
+
+`POST /whiteboards/:id/images` returns `{"id": "img_…", "width": …, "height": …}`. To show the image, create an element with `"type": "image"` and `"data": {"image": "img_…", "x": 0, "y": 0, "w": 400, "h": 300}`. An image can only be used on the board it was added to.
 
 `GET /whiteboards/:id/export` returns the image itself, on a white background and cropped to the drawing. An empty board gives a blank image.
 
