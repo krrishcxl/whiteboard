@@ -10,6 +10,7 @@ from .backup import run_daily
 from .config import AI_ENABLED, DATABASE_PATH
 from .database import init_db, only_server
 from .routers import auth as auth_router
+from .routers import comments as comments_router
 from .routers import events as ev_router
 from .routers import export as export_router
 from .routers import images as images_router
@@ -63,6 +64,7 @@ if AI_ENABLED:
 app.include_router(export_router.router, prefix=_PREFIX)
 app.include_router(images_router.router, prefix=_PREFIX)
 app.include_router(members_router.router, prefix=_PREFIX)
+app.include_router(comments_router.router, prefix=_PREFIX)
 app.include_router(ws_router.router, prefix=_PREFIX)
 
 

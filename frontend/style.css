@@ -169,8 +169,11 @@ button { touch-action: manipulation; }  /* no double-tap zoom */
 
 /* People who can only view see the board and the zoom controls */
 #view-only { display: none; padding: 8px 16px; border-radius: 20px; color: var(--text-muted); }
-.read-only #view-only { display: flex; }
-.read-only :is(#tools, #props, #sel-bar, #btn-undo, #btn-redo, #btn-redo + .tsep) { display: none !important; }
+.read-only:not(.can-comment) #view-only { display: flex; }
+.can-comment.read-only #tools > :not([data-tool=pan], [data-tool=comment]) { display: none !important; }
+.can-comment.read-only #tools > :is([data-tool=pan], [data-tool=comment]) { display: flex !important; }
+.read-only:not(.can-comment) :is(#tools, #talk-add, #talk-form) { display: none !important; }
+.read-only :is(#props, #sel-bar, #btn-undo, #btn-redo, #btn-redo + .tsep) { display: none !important; }
 .no-agent :is(#chat, #btn-chat) { display: none !important; }
 
 /* ── Style panel: only what suits the tool or selection ── */
@@ -329,8 +332,61 @@ button { touch-action: manipulation; }  /* no double-tap zoom */
   box-shadow: 0 1px 3px rgba(0,0,0,.2);
 }
 
+/* ── Comments ─────────────────────────── */
+#pins { position: absolute; inset: 0; z-index: 4; overflow: hidden; pointer-events: none; }
+.pin {
+  position: absolute;
+  width: 30px; height: 30px;
+  margin: -30px 0 0;  /* its lower left corner marks the spot */
+  border: 2px solid #fff;
+  border-radius: 50% 50% 50% 3px;
+  background: var(--accent);
+  color: #fff;
+  font: inherit;
+  font-weight: 700;
+  box-shadow: 0 1px 5px rgba(0,0,0,.35);
+  pointer-events: auto;
+  cursor: pointer;
+}
+.pin.open { z-index: 1; background: var(--accent-hover); box-shadow: 0 0 0 3px var(--accent-bg), 0 1px 5px rgba(0,0,0,.35); }
+.pin.done { background: #9e9e9e; }
+#btn-talk b { position: absolute; top: 0; right: 0; min-width: 15px; padding: 0 3px; border-radius: 8px; background: var(--accent); color: #fff; font-size: 10px; line-height: 15px; }
+#talk {
+  position: absolute;
+  top: 12px;
+  right: 12px;
+  z-index: 8;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
+  width: 320px;
+  max-height: calc(100% - 100px);
+  padding: 10px 12px 12px;
+}
+#talk-hdr { display: flex; align-items: center; gap: 4px; }
+#talk-hdr h2 { flex: 1; font-size: 14px; }
+#talk [hidden] { display: none; }
+#talk-done { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--text-muted); }
+#talk-list { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; outline: none; }
+#talk-list > p { padding: 10px 0; color: var(--text-muted); font-size: 13px; }
+.talk-item { display: block; width: 100%; padding: 9px 4px; border: none; border-bottom: 1px solid var(--border); background: none; color: var(--text); font: inherit; text-align: left; }
+button.talk-item { cursor: pointer; }
+button.talk-item:hover { background: var(--bg); }
+.talk-item:last-child { border-bottom: none; }
+.talk-who { display: flex; flex-wrap: wrap; gap: 0 6px; align-items: baseline; font-size: 12px; color: var(--text-muted); }
+.talk-who b { color: var(--text); font-size: 13px; }
+.talk-body { margin-top: 2px; font-size: 14px; line-height: 1.4; white-space: pre-wrap; overflow-wrap: anywhere; }
+div.talk-item .talk-body { user-select: text; -webkit-user-select: text; }
+button.talk-item .talk-body { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.talk-body.gone { color: var(--text-muted); font-style: italic; }
+.talk-acts .link-btn { display: inline-block; margin: 4px 12px 0 0; font-size: 12px; }
+.talk-acts .link-btn.sure { color: #c62828; font-weight: 600; }
+#talk-in { display: block; width: 100%; max-height: 160px; padding: 8px 10px; border: 1px solid var(--border); border-radius: var(--radius); font: inherit; font-size: 14px; line-height: 1.4; color: var(--text); resize: vertical; outline: none; }
+#talk-in:focus { border-color: var(--accent); }
+.talk-send { display: flex; justify-content: flex-end; gap: 8px; margin-top: 8px; }
+
 /* Not enough width to keep the zoom bar beside the tools */
-@container (max-width: 1090px) {
+@container (max-width: 1200px) {
   #top-stack { top: 72px; }
   #view-bar { top: 12px; bottom: auto; }
   #view-bar .tbtn[data-tip]:hover::after { top: calc(100% + 10px); bottom: auto; }
@@ -340,12 +396,16 @@ button { touch-action: manipulation; }  /* no double-tap zoom */
   #dock { bottom: max(10px, env(safe-area-inset-bottom)); }
   #tools .tbtn { min-width: 42px; height: 42px; }
   #view-bar .tbtn { min-width: 38px; height: 38px; }
-  #view-bar .zoom, #view-bar .help, #tools > [data-tool=pan], #tools > .tsep { display: none; }
+  #view-bar .zoom, #view-bar .help, #tools > [data-tool=pan], #tools > [data-tool=comment], #tools > .tsep { display: none; }
   #btn-shapes, #btn-style { display: flex; }
   #shapes { display: none; }
   #shapes.open { display: flex; position: absolute; bottom: 100%; margin-bottom: 8px; left: 50%; transform: translateX(-50%); }
   #props { position: static; display: none; width: min(340px, calc(100% - 24px)); max-height: calc(100cqh - 140px); overflow-y: auto; }
   #props.open:not([hidden]) { display: flex; }
+  #talk { top: auto; left: 8px; right: 8px; bottom: 8px; width: auto; max-height: 60%; }
+  #talk-in { font-size: 16px; }  /* iOS zooms in on smaller text */
+  #talk .chat-btn { width: 40px; height: 40px; }
+  .pin { width: 36px; height: 36px; margin-top: -36px; }
   #props.open:not([hidden]) + #sel-bar { display: none; }  /* room for one at a time */
   .swatches { gap: 10px; }
   .prop input[type=range] { height: 30px; }

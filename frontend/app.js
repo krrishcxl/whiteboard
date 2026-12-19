@@ -15,7 +15,7 @@ const FILL_COLORS = {
 }
 // Which style controls each tool uses
 const TOOL_PROPS = {
-  select: [], pan: [], pen: ['color', 'strokeWidth', 'opacity'], marker: ['color', 'markerWidth'], eraser: ['eraserWidth'],
+  select: [], pan: [], comment: [], pen: ['color', 'strokeWidth', 'opacity'], marker: ['color', 'markerWidth'], eraser: ['eraserWidth'],
   rect: ['color', 'fill', 'strokeWidth', 'opacity'], ellipse: ['color', 'fill', 'strokeWidth', 'opacity'],
   line: ['color', 'strokeWidth', 'opacity'], arrow: ['color', 'strokeWidth', 'opacity'], text: ['color', 'textSize', 'opacity'],
 }
@@ -23,7 +23,7 @@ const SIZE_RANGE = { strokeWidth: [1, 40], markerWidth: [4, 80], eraserWidth: [1
 const SHAPES = ['rect', 'ellipse', 'line', 'arrow']
 const TOOL_KEYS = {
   v:'select', s:'select', h:'pan', p:'pen', m:'marker', e:'eraser',
-  r:'rect', o:'ellipse', l:'line', a:'arrow', t:'text',
+  r:'rect', o:'ellipse', l:'line', a:'arrow', t:'text', c:'comment',
 }
 const CURSOR_COLORS = ['#e03131','#1971c2','#2f9e44','#f08c00','#9c36b5','#099268']
 
@@ -326,6 +326,7 @@ function connectWS(boardId, again = false) {
     ws.send(JSON.stringify({ type: 'subscribe', since_seq: S.lastSeq }))
     setDot('online')
     S.wsReady = true
+    loadComments()
     // Our role may have changed while we were away
     if (again) apiFetch('GET', `/whiteboards/${boardId}`).then(wb => { if (S.ws === ws) accessChanged(wb) }).catch(() => {})
   }
@@ -354,6 +355,8 @@ function connectWS(boardId, again = false) {
       S.lastSeq = Math.max(S.lastSeq, ev.seq)
     } else if (msg.type === 'cursor.move') {
       showRemoteCursor(msg.conn, msg.name, msg.x, msg.y)
+    } else if (msg.type === 'comments.changed') {
+      loadComments()
     } else if (msg.type === 'access') {
       accessChanged(msg)
     } else if (msg.type === 'error') {
@@ -365,13 +368,15 @@ function connectWS(boardId, again = false) {
 // ─── What we may do here ──────────────────────────────────────────────────────
 // The server enforces all of this; here it only decides what to offer
 const canEdit = () => !S.boardId || S.role === 'owner' || S.role === 'editor'
+const canComment = () => !!S.boardId && S.role !== 'viewer'
 const canDelete = el => S.role === 'owner' || el.created_by === S.userId
 
 function accessChanged({ role, can_use_agent }) {
   if (role === S.role && can_use_agent === S.agent) return
-  const could = canEdit()
+  const was = S.role
   loadBoard(S.boardId, true).then(() => {
-    if (could !== canEdit()) showNotice(canEdit() ? 'You can now edit this board.' : 'You can now only view this board.', false, true)
+    const now = { viewer: 'only view', commenter: 'comment on', editor: 'edit' }[S.role]
+    if (S.role !== was && now) showNotice(`You can now ${now} this board.`, false, true)
   })
 }
 
@@ -379,6 +384,8 @@ function showAccess() {
   const viewing = !canEdit(), was = document.body.classList.contains('read-only')
   document.body.classList.toggle('read-only', viewing)
   document.body.classList.toggle('no-agent', !S.agent)
+  document.body.classList.toggle('can-comment', canComment())
+  if (S.tool === 'comment' && !canComment()) selectTool('pan')
   if (viewing !== was) { closePopups(); selectTool(viewing ? 'pan' : 'pen') }
 }
 
@@ -520,6 +527,7 @@ function viewChanged() {
   $('zoom-lbl').textContent = Math.round(S.cam.scale * 100) + '%'
   textBox?.place()
   for (const el of $('cursors').children) placeCursor(el)
+  for (const pin of $('pins').children) placeCursor(pin)
 }
 
 function clearOver() { clearCtx(overCtx, overCvs); syncUI() }
@@ -942,7 +950,9 @@ overCvs.addEventListener('wheel', onWheel, { passive: false })
 overCvs.addEventListener('click', e => {
   if (S.textTap) {
     S.textTap = false
-    const [wx, wy] = worldPt(e), hit = hitTest(wx, wy, 2)
+    const [wx, wy] = worldPt(e)
+    if (S.tool === 'comment') { newComment([wx, wy]); return }
+    const hit = hitTest(wx, wy, 2)
     if (hit?.type === 'text') openText(hit.data.x, hit.data.y, hit)
     else openText(wx, wy - S.textSize)   // puts the first line at the pointer
   } else if (S.tapped?.again) {
@@ -1047,7 +1057,7 @@ function onDown(e) {
     return
   }
 
-  if (S.tool === 'text') { S.textTap = true; return }
+  if (S.tool === 'text' || S.tool === 'comment') { S.textTap = true; return }
 
   const [wx, wy] = worldPt(e)
   if (S.tool === 'select') { downSelect(e, wx, wy); return }
@@ -1467,6 +1477,199 @@ function initImages() {
   document.addEventListener('dragover', drop)
   document.addEventListener('drop', drop)
   document.addEventListener('dragleave', e => { if (!e.relatedTarget) cvArea.classList.remove('dropping') })
+}
+
+// ─── Comments ─────────────────────────────────────────────────────────────────
+// The panel shows all threads, one thread, or the box for starting a new one
+const talk = { threads: [], view: null, at: null, editing: null, loads: 0, drafts: new Map() }   // view: null | 'list' | 'new' | a thread's id
+
+const openThread = () => talk.threads.find(t => t.id === talk.view)
+const sayError = e => e.status ? e.message : 'The server cannot be reached.'
+
+function clearComments() {
+  talk.loads++
+  talk.threads = []; talk.drafts.clear()
+  showTalk(null)
+}
+
+async function loadComments() {
+  const boardId = S.boardId, load = ++talk.loads
+  if (!boardId) return
+  try {
+    const threads = await apiFetch('GET', `/whiteboards/${boardId}/comments`)
+    if (load !== talk.loads || S.boardId !== boardId) return
+    talk.threads = threads
+    if (talk.view && !['list', 'new'].includes(talk.view) && !openThread()) showTalk('list')   // it has been deleted
+    else renderTalk()
+  } catch (e) { console.error('comments not loaded', e) }   // fetched again on the next change or reconnect
+}
+
+function newComment(at) {
+  talk.at = at
+  showNotice('')
+  showTalk('new')
+}
+
+function showTalk(view, editing = null) {
+  // Keep what was being typed for when this view is opened again
+  if (talk.view && !talk.editing) talk.drafts.set(talk.view, $('talk-in').value)
+  if (view !== 'new') talk.at = null
+  talk.view = view; talk.editing = editing
+  $('talk-in').value = editing ? editing.body : talk.drafts.get(view) ?? ''
+  $('talk-err').textContent = ''
+  $('talk').hidden = !view
+  $('btn-talk').setAttribute('aria-expanded', !!view)
+  if (view) closePopups()
+  renderTalk()
+  if (editing || view === 'new') $('talk-in').focus()
+}
+
+function renderTalk() {
+  const { view } = talk, thread = openThread(), open = talk.threads.filter(t => !t.resolved)
+  const typing = view === 'new' || !!thread
+  $('talk-count').textContent = open.length; $('talk-count').hidden = !open.length
+  $('talk-title').textContent = view === 'new' ? 'New comment' : thread ? (thread.resolved ? 'Resolved' : 'Comment') : 'Comments'
+  $('talk-all').hidden = !typing
+  $('talk-done').hidden = typing
+  $('talk-form').hidden = !typing || !canComment()
+  $('talk-add').hidden = typing
+  $('talk-cancel').hidden = !talk.editing && view !== 'new'
+  $('talk-send').textContent = talk.editing ? 'Save' : view === 'new' ? 'Comment' : 'Reply'
+  $('talk-in').placeholder = view === 'new' ? 'Write a comment' : 'Write a reply'
+  $('talk-in').setAttribute('aria-label', talk.editing ? 'Edit your comment' : $('talk-in').placeholder)
+  const mayResolve = thread && canComment() && (canEdit() || thread.comments[0].author_id === S.userId)
+  $('talk-resolve').hidden = !mayResolve
+  if (thread) $('talk-resolve').textContent = thread.resolved ? 'Reopen' : 'Resolve'
+
+  if (view === 'list') {
+    const shown = $('talk-show-done').checked ? talk.threads : open
+    $('talk-list').replaceChildren(...shown.toReversed().map(threadItem))
+    if (!shown.length) $('talk-list').append(make('p', '', talk.threads.length ? 'Every comment has been resolved.' : 'No comments yet.'))
+  } else $('talk-list').replaceChildren(...(thread?.comments.map(commentItem) ?? []))
+  renderPins()
+}
+
+function whoLine(c, more = '') {
+  const line = make('div', 'talk-who'), when = make('span', '', timeAgo(c.created_at) + (c.edited_at ? ' · edited' : '') + more)
+  when.title = new Date(c.created_at).toLocaleString()
+  line.append(make('b', '', c.author), when)
+  return line
+}
+
+const bodyOf = c => make('div', c.deleted ? 'talk-body gone' : 'talk-body', c.deleted ? 'This comment was deleted.' : c.body)
+
+function threadItem(t) {
+  const first = t.comments.find(c => !c.deleted), n = t.comments.length - 1
+  const item = make('button', 'talk-item')
+  item.type = 'button'
+  item.append(whoLine(first, (n ? ` · ${n} repl${n === 1 ? 'y' : 'ies'}` : '') + (t.resolved ? ' · resolved' : '')), bodyOf(first))
+  item.addEventListener('click', () => {
+    const [w, h] = viewSize(), [x, y] = cvsPt(t.x, t.y)
+    if (x < 20 || x > w - 350 || y < 60 || y > h * 0.4) {   // bring it into the part the panel leaves free
+      S.cam.x += w / 2 - x; S.cam.y += h * 0.3 - y
+      viewChanged()
+    }
+    showTalk(t.id)
+  })
+  return item
+}
+
+function commentItem(c) {
+  const item = make('div', 'talk-item'), acts = make('div', 'talk-acts'), mine = c.author_id === S.userId
+  item.append(whoLine(c), bodyOf(c), acts)
+  const act = (text, run) => {
+    const b = make('button', 'link-btn', text)
+    b.type = 'button'
+    b.addEventListener('click', () => run(b))
+    acts.append(b)
+  }
+  if (c.deleted || !canComment()) return item
+  if (mine) act('Edit', () => showTalk(talk.view, c))
+  if (mine || S.role === 'owner') act('Delete', b => {
+    if (!b.classList.contains('sure')) { b.classList.add('sure'); b.textContent = 'Delete for everyone?'; return }
+    changeTalk(() => apiFetch('DELETE', `/whiteboards/${S.boardId}/comments/${c.id}`))
+  })
+  return item
+}
+
+// Makes a change, then shows the result; says so if it did not work
+async function changeTalk(change) {
+  const boardId = S.boardId
+  $('talk-err').textContent = ''
+  $('talk-send').disabled = $('talk-resolve').disabled = true
+  let done = false
+  try { await change(); done = true }
+  catch (e) { if (S.boardId === boardId) $('talk-err').textContent = 'Not saved: ' + sayError(e) }
+  $('talk-send').disabled = $('talk-resolve').disabled = false
+  if (done && S.boardId === boardId) await loadComments()
+  return done && S.boardId === boardId
+}
+
+async function sendComment() {
+  const body = $('talk-in').value.trim(), { view, at, editing } = talk
+  if (!body || $('talk-send').disabled) return
+  const path = `/whiteboards/${S.boardId}/comments`
+  let made
+  const done = await changeTalk(async () => {
+    made = editing ? await apiFetch('PATCH', `${path}/${editing.id}`, { body })
+      : view === 'new' ? await apiFetch('POST', path, { body, x: at[0], y: at[1] })
+      : await apiFetch('POST', `${path}/${view}/replies`, { body })
+  })
+  if (!done) return
+  if (!editing) talk.drafts.delete(view)
+  if (talk.view !== view || talk.editing !== editing) return   // looking at something else by now
+  $('talk-in').value = ''
+  talk.drafts.delete(view)
+  if (view === 'new') { talk.view = null; selectTool('select') }
+  showTalk(view === 'new' ? made.id : view)
+  $('talk-list').scrollTop = $('talk-list').scrollHeight
+}
+
+function renderPins() {
+  const pins = []
+  const add = (at, text, label, kind, onClick) => {
+    const pin = make('button', 'pin ' + kind, text)
+    pin.type = 'button'; pin.title = label; pin.setAttribute('aria-label', label)
+    pin._at = at
+    if (onClick) pin.addEventListener('click', onClick)
+    placeCursor(pin)
+    pins.push(pin)
+  }
+  for (const t of talk.threads) {
+    if (t.resolved && t.id !== talk.view && !(talk.view === 'list' && $('talk-show-done').checked)) continue
+    const first = t.comments.find(c => !c.deleted)
+    add([t.x, t.y], first.author[0].toUpperCase(), `${first.author}: ${first.body.slice(0, 80)}`,
+      (t.id === talk.view ? 'open' : '') + (t.resolved ? ' done' : ''), () => showTalk(t.id === talk.view ? null : t.id))
+  }
+  if (talk.at) add(talk.at, '+', 'New comment', 'open')
+  $('pins').replaceChildren(...pins)
+}
+
+function initComments() {
+  $('btn-talk').addEventListener('click', () => showTalk(talk.view ? null : 'list'))
+  $('talk-all').addEventListener('click', () => showTalk('list'))
+  $('talk-close').addEventListener('click', () => showTalk(null))
+  $('talk-show-done').addEventListener('change', renderTalk)
+  $('talk-add').addEventListener('click', () => {
+    showTalk(null); selectTool('comment')
+    showNotice('Click the spot you want to comment on.', false, true)
+  })
+  $('talk-cancel').addEventListener('click', () => {
+    const { view, editing } = talk
+    if (!editing) $('talk-in').value = ''
+    showTalk(editing ? view : null)
+  })
+  $('talk-resolve').addEventListener('click', () => {
+    const t = openThread()
+    changeTalk(() => apiFetch('PUT', `/whiteboards/${S.boardId}/comments/${t.id}/resolved`, { resolved: !t.resolved }))
+      .then(done => { if (done && !t.resolved && talk.view === t.id) showTalk('list') })
+  })
+  $('talk-form').addEventListener('submit', e => { e.preventDefault(); sendComment() })
+  $('talk').addEventListener('keydown', e => {
+    if (e.key === 'Escape') { e.stopPropagation(); showTalk(null) }
+    if (e.target === $('talk-in') && e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); sendComment() }
+  })
+  $('pins').addEventListener('wheel', onWheel, { passive: false })   // pins should not block scrolling
 }
 
 // ─── Arranging ────────────────────────────────────────────────────────────────
@@ -1908,7 +2111,7 @@ async function loadBoard(ref, quiet = false) {
     const switched = S.boardId !== wb.id
     S.boardId = wb.id; S.slug = wb.slug; S.owned = wb.role === 'owner'
     S.role = wb.role; S.agent = wb.can_use_agent
-    if (switched) { pictures.clear(); showNotice('') }
+    if (switched) { pictures.clear(); showNotice(''); clearComments() }
     S.elements.clear(); S.undoStack = []; S.redoStack = []; S.selected.clear(); clearOver()
     $('cursors').replaceChildren()
     for (const el of snap.elements) S.elements.set(el.element_id, el)
@@ -1946,7 +2149,7 @@ function leaveBoard(reason) {
   S.boardId = S.boardTitle = S.slug = S.role = null; S.owned = S.agent = false
   showAccess()
   S.elements.clear(); S.undoStack = []; S.redoStack = []; S.selected.clear()
-  $('cursors').replaceChildren()
+  $('cursors').replaceChildren(); clearComments()
   renderAll(); clearOver()
   history.replaceState(null, '', location.pathname)
   setBoardTitle('')
@@ -2096,7 +2299,7 @@ function boardCard(wb) {
     row.append(rename)
   }
 
-  const who = mine ? ACCESS_LABELS[wb.visibility] : 'By ' + (wb.owner_name || 'unknown') + (wb.role === 'editor' ? '' : ' · View only')
+  const who = mine ? ACCESS_LABELS[wb.visibility] : 'By ' + (wb.owner_name || 'unknown') + ({ viewer: ' · View only', commenter: ' · Can comment' }[wb.role] ?? '')
   const meta = make('p', 'card-meta', `${timeAgo(wb.updated_at)} · ${who}`)
   const card = make('li', 'card')
   card.append(picture, row, meta)
@@ -2170,7 +2373,7 @@ async function createBoard() {
 const ROLE_LABELS = { viewer: 'Can view', commenter: 'Can comment', editor: 'Can edit' }
 
 function shareHint() {
-  const can = S.linkRole === 'editor' ? 'view and edit' : 'only view'
+  const can = { viewer: 'only view', commenter: 'view and comment on', editor: 'view and edit' }[S.linkRole]
   if (S.visibility === 'private') return 'Only you and the people above can open this board.'
   return S.visibility === 'public' ? `Everyone with an account can find this board and ${can} it.`
                                    : `Anyone with an account and the link can ${can} this board.`
@@ -2180,7 +2383,7 @@ function roleSelect(role, label) {
   const select = make('select', 'modal-in')
   select.setAttribute('aria-label', label)
   for (const [value, text] of Object.entries(ROLE_LABELS))
-    if (value !== 'commenter' || role === value) select.add(new Option(text, value))   // until there are comments
+    select.add(new Option(text, value))
   select.value = role
   return select
 }
@@ -2400,7 +2603,7 @@ document.addEventListener('click', e => {
 // ─── Tool selection ───────────────────────────────────────────────────────────
 function selectTool(t, lock = false) {
   finishEdit()
-  if (!canEdit()) t = 'pan'
+  if (!canEdit() && !(t === 'comment' && canComment())) t = 'pan'
   if (t !== 'select') S.selected.clear()
   S.tool = t; S.lock = lock
   overCvs.style.cursor = getCursor()
@@ -2623,6 +2826,7 @@ async function init() {
   initTools()
   initClipboard()
   initImages()
+  initComments()
   resizeCvs()
 
   initChat()

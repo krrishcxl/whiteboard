@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, interactive-widget=resizes-content">
   <title>Whiteboard AI</title>
-  <link rel="stylesheet" href="/static/style.css?v=5">
+  <link rel="stylesheet" href="/static/style.css?v=6">
 </head>
 <body data-chat="off">
 <div id="app">
@@ -34,6 +34,23 @@
       <textarea id="text-in" spellcheck="false" rows="1"></textarea>
     </div>
     <div id="cursors"></div>
+    <div id="pins"></div>
+    <section id="talk" class="bar" aria-labelledby="talk-title" hidden>
+      <div id="talk-hdr">
+        <button class="chat-btn" id="talk-all" title="All comments" aria-label="All comments"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 5l-7 7 7 7"/></svg></button>
+        <h2 id="talk-title"></h2>
+        <button class="btn btn-sm" id="talk-resolve"></button>
+        <button class="chat-btn" id="talk-close" title="Close" aria-label="Close comments"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+      </div>
+      <label id="talk-done"><input type="checkbox" id="talk-show-done"> Show resolved</label>
+      <div id="talk-list" tabindex="-1"></div>
+      <p id="talk-err" class="form-err" role="alert"></p>
+      <form id="talk-form">
+        <textarea id="talk-in" rows="2" maxlength="4000"></textarea>
+        <div class="talk-send"><button type="button" class="btn" id="talk-cancel">Cancel</button><button class="btn btn-primary" id="talk-send"></button></div>
+      </form>
+      <button class="btn" id="talk-add">Add a comment</button>
+    </section>
     <div id="top-stack">
       <div id="save-bar" role="status" hidden>
         <span id="save-msg"></span>
@@ -51,6 +68,7 @@
       <button class="tbtn zoom" id="zoom-lbl" data-tip="Zoom to 100%" aria-label="Zoom to 100%">100%</button>
       <button class="tbtn zoom" id="btn-zoom-in" data-tip="Zoom in" aria-label="Zoom in"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14M12 5v14"/></svg></button>
       <button class="tbtn" id="btn-fit" data-tip="Fit drawing" aria-label="Fit drawing"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5"/></svg></button>
+      <button class="tbtn" id="btn-talk" data-tip="All comments" aria-label="All comments" aria-expanded="false" aria-controls="talk"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5h16v11H10l-4 4v-4H4z"/><path d="M8 9h8M8 12h5"/></svg><b id="talk-count" hidden></b></button>
       <button class="tbtn help" id="btn-keys" data-tip="Shortcuts" data-key="?" aria-label="Shortcuts">?</button>
     </div>
 
@@ -90,6 +108,7 @@
         </div>
         <button class="tbtn" data-tool="text" data-tip="Text" data-key="T" aria-label="Text" aria-pressed="false"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 7V5h14v2M12 5v14M9 19h6"/></svg></button>
         <button class="tbtn" id="btn-image" data-tip="Image" data-key="I" aria-label="Image"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="8.5" cy="9.5" r="1.5"/><path d="M21 16l-5-5L6 20"/></svg></button>
+        <button class="tbtn" data-tool="comment" data-tip="Comment" data-key="C" aria-label="Comment" aria-pressed="false"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5h16v11H10l-4 4v-4H4z"/><path d="M12 8v5M9.5 10.5h5"/></svg></button>
         <input type="file" id="image-in" accept="image/*" multiple hidden>
         <span class="tsep"></span>
         <button class="tbtn" id="btn-style" aria-label="Style" aria-expanded="false" aria-controls="props"><i id="style-dot"></i></button>
@@ -178,7 +197,7 @@
   <fieldset id="share-body">
   <form id="share-add">
     <input id="share-user" class="modal-in" placeholder="Username or email" aria-label="Username or email of someone to add" autocomplete="off" autocapitalize="none" spellcheck="false" required>
-    <select id="share-user-role" class="modal-in" aria-label="What they can do"><option value="editor">Can edit</option><option value="viewer">Can view</option></select>
+    <select id="share-user-role" class="modal-in" aria-label="What they can do"><option value="editor">Can edit</option><option value="commenter">Can comment</option><option value="viewer">Can view</option></select>
     <button class="btn btn-primary">Add</button>
   </form>
   <ul id="share-people"></ul>
@@ -208,7 +227,7 @@
     <dt>Pen / marker / eraser</dt><dd>P / M / E</dd>
     <dt>Rectangle / ellipse</dt><dd>R / O</dd>
     <dt>Line / arrow</dt><dd>L / A</dd>
-    <dt>Text / image</dt><dd>T / I</dd>
+    <dt>Text / image / comment</dt><dd>T / I / C</dd>
     <dt>Keep a shape tool on</dt><dd>Double-click it</dd>
     <dt>Move around</dt><dd>Scroll, or Space + drag</dd>
     <dt>Zoom</dt><dd>Pinch, or Ctrl/⌘ + scroll</dd>
@@ -227,6 +246,6 @@
   <div class="dlg-row"><button type="button" class="btn btn-primary" data-close>Close</button></div>
 </dialog>
 
-<script src="/static/app.js?v=5"></script>
+<script src="/static/app.js?v=6"></script>
 </body>
 </html>

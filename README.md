@@ -191,6 +191,7 @@ Open `http://localhost:8000` after starting the server.
 | `E` | Eraser: rubs out the part of a pen line it touches; shapes, text and filled drawings are removed whole |
 | `R` / `O` / `L` / `A` | Rectangle, ellipse, line, arrow |
 | `I` | Image: choose files to add |
+| `C` | Comment: click a spot |
 | `T` | Text: click empty space to type, or existing text to edit it |
 
 After a shape or text, the tool goes back to Select. Double-click a tool to keep it on.
@@ -201,18 +202,25 @@ The canvas has no edges. Scroll to move, pinch or `Ctrl`/`Cmd`+scroll to zoom. I
 
 **Share**, shown to the owner, adds people by username or sign-in email and sets what everyone else can do.
 
-| | Viewer | Editor | Owner |
-|---|---|---|---|
-| See the board, export it | yes | yes | yes |
-| Draw, change anything, add images | | yes | yes |
-| Delete or erase their own work | | yes | yes |
-| Delete or erase other people's work | | | yes |
-| Use the agent | | if the owner allows it | yes |
-| Rename, share, manage people | | | yes |
+| | Viewer | Commenter | Editor | Owner |
+|---|---|---|---|---|
+| See the board and its comments, export it | yes | yes | yes | yes |
+| Comment and reply; edit or delete their own comments | | yes | yes | yes |
+| Resolve a thread | | their own | yes | yes |
+| Draw, change anything, add images | | | yes | yes |
+| Delete or erase their own work | | | yes | yes |
+| Delete or erase other people's work | | | | yes |
+| Delete other people's comments | | | | yes |
+| Use the agent | | | if the owner allows it | yes |
+| Rename, share, manage people | | | | yes |
 
-Someone with a role of their own on a board that is also shared with everyone gets the better of the two. Changes apply at once, even to boards already open. The API also accepts `commenter`, which for now allows the same as `viewer`.
+Someone with a role of their own on a board that is also shared with everyone gets the better of the two. Changes apply at once, even to boards already open.
 
 Nothing made by someone else can be deleted by an editor, but editors can change it, for example by moving it away. Every change stays in the event log with its author.
+
+### Comments
+
+Press `C` and click a spot, or open **All comments** beside the zoom buttons. Replies arrive live. Resolved threads leave the board but stay in the list. Nobody can change someone else's words. Comments are not part of exports, and the agent does not see them.
 
 ### Images
 
@@ -388,6 +396,12 @@ curl -X POST http://localhost:8000/api/v1/auth/token \
 | `GET`    | `/whiteboards/:id/members` | People with a role of their own (owner) |
 | `PUT`    | `/whiteboards/:id/members` | Add or change one: `{"user": "kim", "role": "viewer" / "commenter" / "editor", "can_use_agent": false}` (owner) |
 | `DELETE` | `/whiteboards/:id/members/:user_id` | Remove one (owner) |
+| `GET`    | `/whiteboards/:id/comments` | Comment threads |
+| `POST`   | `/whiteboards/:id/comments` | Start a thread: `{"body": "…", "x": 0, "y": 0}` |
+| `POST`   | `/whiteboards/:id/comments/:thread_id/replies` | Reply: `{"body": "…"}` |
+| `PATCH`  | `/whiteboards/:id/comments/:comment_id` | Edit your own: `{"body": "…"}` |
+| `PUT`    | `/whiteboards/:id/comments/:thread_id/resolved` | `{"resolved": true}` or `false` |
+| `DELETE` | `/whiteboards/:id/comments/:comment_id` | Delete your own or, as owner, anyone's |
 | `DELETE` | `/whiteboards/:id` | Soft-delete a board       |
 
 ### Events & Snapshot

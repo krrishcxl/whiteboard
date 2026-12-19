@@ -5,6 +5,8 @@ from typing import Any
 
 # Internal message: who can open a board, or what they may do, changed, so connections must recheck access
 ACCESS_CHANGED = "access.changed"
+# Sent on to browsers, which then fetch the comments again
+COMMENTS_CHANGED = "comments.changed"
 
 
 class PubSub:

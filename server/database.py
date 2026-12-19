@@ -72,6 +72,23 @@ CREATE TABLE IF NOT EXISTS members (
 );
 CREATE INDEX IF NOT EXISTS idx_members_user ON members(user_id);
 
+-- thread_id is the id of the thread's first comment, which also says where it is pinned
+CREATE TABLE IF NOT EXISTS comments (
+    id             TEXT PRIMARY KEY,
+    whiteboard_id  TEXT NOT NULL,
+    thread_id      TEXT NOT NULL,
+    x              REAL NOT NULL,
+    y              REAL NOT NULL,
+    author_id      TEXT NOT NULL,
+    body           TEXT NOT NULL,
+    created_at     TEXT NOT NULL,
+    edited_at      TEXT,
+    resolved_at    TEXT,
+    deleted_at     TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_comments_wb ON comments(whiteboard_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_comments_thread ON comments(thread_id);
+
 CREATE TABLE IF NOT EXISTS events (
     id             TEXT PRIMARY KEY,
     whiteboard_id  TEXT NOT NULL,

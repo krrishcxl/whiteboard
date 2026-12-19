@@ -87,6 +87,43 @@ class MemberOut(BaseModel):
     can_use_agent: bool
 
 
+# ---------- Comments ----------
+
+CommentText = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=4000)]
+Coordinate = Annotated[float, Field(ge=-1e9, le=1e9, allow_inf_nan=False)]
+
+
+class ReplyIn(BaseModel):
+    body: CommentText
+
+
+class CommentIn(ReplyIn):
+    x: Coordinate
+    y: Coordinate
+
+
+class ResolveIn(BaseModel):
+    resolved: bool
+
+
+class CommentOut(BaseModel):
+    id: str
+    author_id: str
+    author: str
+    body: str
+    deleted: bool
+    created_at: str
+    edited_at: Optional[str]
+
+
+class ThreadOut(BaseModel):
+    id: str
+    x: float
+    y: float
+    resolved: bool
+    comments: list[CommentOut]
+
+
 # ---------- Events ----------
 
 class EventIn(BaseModel):
