@@ -168,7 +168,7 @@ On a server with Docker, and a domain name pointing at it:
 
 Caddy gets and renews the https certificate; ports 80 and 443 must be open. Boards are in the `board-data` volume, which survives updates. `docker compose down -v` deletes it.
 
-**Without Docker:** set `REQUIRE_HTTPS=true`, run `uvicorn server.main:app --host 127.0.0.1 --port 8000`, and put an https proxy such as Caddy or nginx in front. It must pass on `Host` and `X-Forwarded-Proto`, and support WebSockets.
+**Without Docker:** set `REQUIRE_HTTPS=true`, run `uvicorn server.main:app --host 127.0.0.1 --port 8000`, and put an https proxy such as Caddy or nginx in front. It must pass on `Host` and `X-Forwarded-Proto`, and support WebSockets. For text in previews and API exports, install the fonts and `libfribidi0` listed in the `Dockerfile`; without them, some scripts show as boxes or with letters unjoined.
 
 **One process:** live updates are kept in memory, so the server refuses to start a second process on the same database. Do not use `--workers`.
 

@@ -1,7 +1,9 @@
 FROM python:3.12-slim
 
-# Fonts for image export
-RUN apt-get update && apt-get install -y --no-install-recommends fonts-dejavu-core && rm -rf /var/lib/apt/lists/*
+# For text in image exports and previews: fonts for most scripts, and fribidi, which Pillow
+# needs to join letters (Hindi, Arabic) and to order right-to-left text
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    fonts-dejavu-core fonts-dejavu-extra fonts-noto-core fonts-noto-cjk fonts-noto-color-emoji libfribidi0 && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
 COPY requirements.txt .
