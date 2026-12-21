@@ -35,7 +35,8 @@ CREATE TABLE IF NOT EXISTS users (
     token_version  INTEGER NOT NULL DEFAULT 0,
     created_at     TEXT NOT NULL,
     is_admin       INTEGER NOT NULL DEFAULT 0,  -- may manage every account and board
-    disabled_at    TEXT                         -- turned off by an admin: cannot sign in
+    disabled_at    TEXT,                        -- turned off by an admin: cannot sign in
+    can_use_ai     INTEGER NOT NULL DEFAULT 0   -- may use the AI chat, where a board also allows it
 );
 
 -- What site admins did, newest last. Names are kept so entries stay readable after deletions
@@ -144,6 +145,9 @@ async def init_db() -> None:
         if "is_admin" not in columns:  # made before site admins
             await db.execute("ALTER TABLE users ADD COLUMN is_admin INTEGER NOT NULL DEFAULT 0")
             await db.execute("ALTER TABLE users ADD COLUMN disabled_at TEXT")
+        if "can_use_ai" not in columns:  # made before admins chose who may use the AI: everyone keeps it
+            await db.execute("ALTER TABLE users ADD COLUMN can_use_ai INTEGER NOT NULL DEFAULT 0")
+            await db.execute("UPDATE users SET can_use_ai = 1")
         await db.commit()
 
 

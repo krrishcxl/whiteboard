@@ -18,6 +18,8 @@ async def _open(ref: str, client_id: str, db: aiosqlite.Connection) -> tuple[str
     """Return the board's id and elements, marking those this person may not delete."""
     wb = await get_whiteboard(ref, db, client_id, need="editor")
     if not wb["can_use_agent"]:
+        if not wb.get("site_ai", True):
+            raise forbidden("A site admin has not given you the AI chat.")
         raise forbidden("The owner of this board has not given you the agent.")
     elements, _ = await load_elements(wb["id"], db)
     if wb["role"] != "owner":

@@ -96,6 +96,7 @@ class AdminUserOut(BaseModel):
     has_password: bool
     is_admin: bool
     disabled: bool
+    can_use_ai: bool  # admins can always
     created_at: str
     boards: int  # owned, not deleted
 
@@ -103,6 +104,7 @@ class AdminUserOut(BaseModel):
 class AdminUserUpdate(BaseModel):
     is_admin: Optional[bool] = None
     disabled: Optional[bool] = None
+    can_use_ai: Optional[bool] = None
 
 
 class AdminBoardOut(BaseModel):

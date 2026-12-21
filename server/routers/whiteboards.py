@@ -85,8 +85,9 @@ async def list_whiteboards(
         total = (await cur.fetchone())[0]
 
     async with db.execute(
-        "SELECT w.*, u.username AS owner_name, m.role AS member_role, m.can_use_agent AS member_agent"
-        f" FROM whiteboards w LEFT JOIN users u ON u.id = w.owner_id{members}"
+        "SELECT w.*, u.username AS owner_name, m.role AS member_role, m.can_use_agent AS member_agent,"
+        " v.is_admin AS viewer_admin, v.can_use_ai AS viewer_ai"
+        f" FROM whiteboards w LEFT JOIN users u ON u.id = w.owner_id LEFT JOIN users v ON v.id = :user{members}"
         f" WHERE {base_where} ORDER BY w.{col} {direction}, w.id LIMIT :limit OFFSET :offset",
         params,
     ) as cur:

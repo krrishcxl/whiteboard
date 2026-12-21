@@ -2335,6 +2335,7 @@ function userRow(u) {
   if (me) name.append(badge('You', 'me'))
   if (u.is_admin) name.append(badge('Admin'))
   if (u.disabled) name.append(badge('Turned off', 'off'))
+  if (u.can_use_ai && !u.is_admin) name.append(badge('AI chat'))
   const signIn = [...u.emails, ...(u.has_password ? ['password'] : [])].join(' · ') || 'no way to sign in'
   main.append(name, make('div', 'adm-meta', `${signIn} · joined ${new Date(u.created_at).toLocaleDateString()} · ${u.boards} board${u.boards === 1 ? '' : 's'}`))
 
@@ -2345,6 +2346,8 @@ function userRow(u) {
   const acts = []
   if (!(me && u.is_admin)) acts.push(u.is_admin ? adminBtn('Remove admin', () => replace({ is_admin: false }))
     : adminBtn('Make admin', () => replace({ is_admin: true }), { confirm: 'Make admin?' }))
+  if (!u.is_admin) acts.push(u.can_use_ai ? adminBtn('Remove AI chat', () => replace({ can_use_ai: false }))
+    : adminBtn('Allow AI chat', () => replace({ can_use_ai: true })))
   if (!me) {
     acts.push(u.disabled ? adminBtn('Turn on', () => replace({ disabled: false }))
       : adminBtn('Turn off', () => replace({ disabled: true }), { confirm: 'Turn off?', danger: true }))
@@ -2413,6 +2416,7 @@ function openFromAdmin(b) {
 const ADMIN_ACTIONS = {
   'user.admin': t => `made ${t} a site admin`, 'user.unadmin': t => `removed ${t}'s admin rights`,
   'user.disable': t => `turned off ${t}`, 'user.enable': t => `turned on ${t}`,
+  'user.ai_on': t => `let ${t} use the AI chat`, 'user.ai_off': t => `stopped ${t} using the AI chat`,
   'user.sign_out': t => `signed out ${t} everywhere`, 'user.delete': t => `deleted the account ${t}`,
   'board.open': t => `opened “${t}”`, 'board.owner': t => `changed the owner of “${t}”`,
   'board.delete': t => `deleted “${t}”`, 'board.restore': t => `restored “${t}”`,

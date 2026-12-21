@@ -39,17 +39,21 @@ def with_access(row: aiosqlite.Row, client_id: str) -> Optional[dict[str, Any]]:
     keys = row.keys()
     if "viewer_disabled" in keys and row["viewer_disabled"]:
         return None
+    admin = "viewer_admin" in keys and bool(row["viewer_admin"])
+    # The AI chat needs the board's leave and the site's: admins always have the site's
+    ai = admin or "viewer_ai" not in keys or bool(row["viewer_ai"])
+    wb["site_ai"] = ai  # so a refusal can say who said no
     if wb["owner_id"] == client_id:
-        return {**wb, "role": "owner", "can_use_agent": True}
+        return {**wb, "role": "owner", "can_use_agent": ai}
     roles = [row["member_role"]] if row["member_role"] else []
     if wb["visibility"] != "private":
         roles.append(wb["link_role"])
-    if "viewer_admin" in keys and row["viewer_admin"]:
+    if admin:
         return {**wb, "role": "owner", "can_use_agent": True, "as_admin": True}
     if not roles:
         return None
     role = max(roles, key=_RANK.__getitem__)
-    return {**wb, "role": role, "can_use_agent": role == "editor" and bool(row["member_agent"])}
+    return {**wb, "role": role, "can_use_agent": ai and role == "editor" and bool(row["member_agent"])}
 
 
 async def log_admin(
@@ -94,7 +98,7 @@ async def get_whiteboard(
     column = "id" if id_or_slug.startswith("wb_") else "slug"
     async with db.execute(
         "SELECT w.*, m.role AS member_role, m.can_use_agent AS member_agent,"
-        " v.is_admin AS viewer_admin, v.disabled_at AS viewer_disabled FROM whiteboards w"
+        " v.is_admin AS viewer_admin, v.disabled_at AS viewer_disabled, v.can_use_ai AS viewer_ai FROM whiteboards w"
         " LEFT JOIN users v ON v.id = ?"
         " LEFT JOIN members m ON m.whiteboard_id = w.id AND m.user_id = ?"
         f" WHERE w.{column} = ? AND w.deleted_at IS NULL",

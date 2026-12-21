@@ -123,13 +123,14 @@ python -m server.admin reset-password NAME    # also signs them out everywhere
 python -m server.admin claim-boards NAME      # take over boards that belong to no account
 python -m server.admin list-users
 python -m server.admin make-admin NAME        # a site admin; remove-admin NAME undoes it
+python -m server.admin allow-ai NAME          # may use the AI chat; remove-ai NAME undoes it
 ```
 
 ### Site admins
 
 A site admin manages every account and board from **Account → Site admin**:
 
-- **People:** find anyone by username or sign-in email; make or remove admins; turn an account off or on; sign someone out everywhere; delete an account, either handing its boards to you or deleting them with it.
+- **People:** find anyone by username or sign-in email; make or remove admins; allow or stop someone using the AI chat; turn an account off or on; sign someone out everywhere; delete an account, either handing its boards to you or deleting them with it.
 - **Boards:** find any board by title or owner; open it with the owner's rights; give it to another owner (the previous owner can still edit it); delete it, and restore deleted boards.
 - **Activity:** everything admins did, including opening a board only admin rights let them into.
 
@@ -224,6 +225,8 @@ The canvas has no edges. Scroll to move, pinch or `Ctrl`/`Cmd`+scroll to zoom. I
 | Delete other people's comments | | | | yes |
 | Use the agent | | | if the owner allows it | yes |
 | Rename, share, manage people | | | | yes |
+
+Using the agent also needs a site admin's leave for that person (**Allow AI chat** in Site admin). New accounts start without it; accounts made before this setting existed have it, and site admins always do.
 
 Someone with a role of their own on a board that is also shared with everyone gets the better of the two. Changes apply at once, even to boards already open.
 
@@ -426,7 +429,7 @@ Site admins only. Every change is recorded in the log.
 | Method   | Path | Description |
 |----------|------|-------------|
 | `GET`    | `/admin/users?q=` | Accounts, with sign-in emails and number of boards |
-| `PATCH`  | `/admin/users/:id` | `{"is_admin": true}`, `{"disabled": true}` (also signs them out) |
+| `PATCH`  | `/admin/users/:id` | `{"is_admin": true}`, `{"can_use_ai": true}`, `{"disabled": true}` (also signs them out) |
 | `POST`   | `/admin/users/:id/sign-out` | End every session |
 | `DELETE` | `/admin/users/:id?boards=transfer` | Delete an account; `transfer` gives you its boards, `delete` deletes them |
 | `GET`    | `/admin/boards?q=&status=active` | Every board; `status=deleted` for deleted ones |

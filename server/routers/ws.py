@@ -101,7 +101,8 @@ async def whiteboard_ws(
         if not fresh:
             await _close_gone(websocket, token)
             return
-        wb = fresh  # the role it starts with, too
+        if (fresh["role"], fresh["can_use_agent"]) != (wb["role"], wb["can_use_agent"]):
+            await queue.put({"type": ACCESS_CHANGED})  # tells the page, in turn, what it may do now
         await _serve(websocket, wb, user.id, user.username, conn_id, queue, token)
     except (WebSocketDisconnect, RuntimeError):
         pass

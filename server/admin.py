@@ -7,6 +7,8 @@
   python -m server.admin list-users
   python -m server.admin make-admin NAME       (may manage every account and board in the app)
   python -m server.admin remove-admin NAME
+  python -m server.admin allow-ai NAME         (may use the AI chat, where a board allows it)
+  python -m server.admin remove-ai NAME
   python -m server.admin backup
 """
 import argparse
@@ -79,6 +81,13 @@ async def _run(args: argparse.Namespace) -> None:
         row = await find_user(args.name, db)
         if not row:
             raise ValueError(f"There is no user called {args.name}.")
+        if args.command in ("allow-ai", "remove-ai"):
+            allow = args.command == "allow-ai"
+            await db.execute("UPDATE users SET can_use_ai = ? WHERE id = ?", (int(allow), row["id"]))
+            await log_admin(db, None, "server console", "user.ai_on" if allow else "user.ai_off", "user", row["id"], row["username"])
+            await db.commit()
+            print(f"{row['username']} {'may now' if allow else 'may no longer'} use the AI chat.")
+            return
         if args.command in ("make-admin", "remove-admin"):
             make = args.command == "make-admin"
             if not make:
@@ -102,7 +111,7 @@ async def _run(args: argparse.Namespace) -> None:
 def main() -> None:
     parser = argparse.ArgumentParser(prog="python -m server.admin", description="Manage accounts and backups.")
     sub = parser.add_subparsers(dest="command", required=True)
-    for name in ("create-user", "reset-password", "claim-boards", "make-admin", "remove-admin"):
+    for name in ("create-user", "reset-password", "claim-boards", "make-admin", "remove-admin", "allow-ai", "remove-ai"):
         cmd = sub.add_parser(name)
         cmd.add_argument("name")
         if name in ("create-user", "reset-password"):

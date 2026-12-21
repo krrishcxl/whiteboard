@@ -31,7 +31,7 @@ def _page(data: list[Any], total: int, page: int, per_page: int) -> AdminPage:
 
 
 _USER_COLUMNS = (
-    "u.id, u.username, u.created_at, u.is_admin, u.disabled_at, u.password_hash != '' AS has_password,"
+    "u.id, u.username, u.created_at, u.is_admin, u.disabled_at, u.can_use_ai, u.password_hash != '' AS has_password,"
     " (SELECT COUNT(*) FROM whiteboards w WHERE w.owner_id = u.id AND w.deleted_at IS NULL) AS boards,"
     " (SELECT group_concat(email, ' ') FROM identities i WHERE i.user_id = u.id AND email IS NOT NULL) AS emails"
 )
@@ -41,7 +41,7 @@ def _user_out(r: aiosqlite.Row) -> AdminUserOut:
     return AdminUserOut(
         id=r["id"], username=r["username"], emails=sorted(set((r["emails"] or "").split())),
         has_password=bool(r["has_password"]), is_admin=bool(r["is_admin"]), disabled=bool(r["disabled_at"]),
-        created_at=r["created_at"], boards=r["boards"],
+        can_use_ai=bool(r["can_use_ai"]), created_at=r["created_at"], boards=r["boards"],
     )
 
 
@@ -100,7 +100,7 @@ async def update_user(
     admin: User = Depends(require_admin),
     db: aiosqlite.Connection = Depends(get_db),
 ) -> AdminUserOut:
-    """Make someone a site admin or not, and turn their account off or on."""
+    """Make someone a site admin or not, let them use the AI chat or not, and turn their account off or on."""
     row = await _user(user_id, db)
     removing = body.is_admin is False and row["is_admin"]
     disabling = body.disabled is True and not row["disabled_at"]
@@ -119,6 +119,9 @@ async def update_user(
         else:
             await db.execute("UPDATE users SET disabled_at = NULL WHERE id = ?", (user_id,))
         await log("user.disable" if body.disabled else "user.enable")
+    if body.can_use_ai is not None and body.can_use_ai != bool(row["can_use_ai"]):
+        await db.execute("UPDATE users SET can_use_ai = ? WHERE id = ?", (int(body.can_use_ai), user_id))
+        await log("user.ai_on" if body.can_use_ai else "user.ai_off")
     await db.commit()
     await pubsub.publish_all({"type": ACCESS_CHANGED})  # open boards recheck what this person may do
     return _user_out(await _user(user_id, db))
