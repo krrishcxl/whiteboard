@@ -73,6 +73,8 @@ async def t(c):
     ok("and says nothing when not",await c.js("$('share-note').textContent")=="")
     await c.js("$('share').close();$('btn-share').click()"); ok("cleared when reopened",await c.js("$('share-note').textContent")=="")
     # the mail server is down: sharing still works
+    try: srv.shutdown(socket.SHUT_RDWR)   # on Linux, close alone leaves it accepting
+    except OSError: pass                  # and macOS refuses it for a listening socket
     srv.close(); n=len(SINK)
     r=put(mk("Down")["id"],"other"); ok("sharing works when email fails",r.ok and requests.get(f"{B}/whiteboards/{r.json()['user_id'] and mk('x')['id']}",headers=H["tester"]).ok,r.text)
     time.sleep(1); ok("server still fine",requests.get(R+"/health").ok and len(SINK)==n)

@@ -51,6 +51,8 @@ async def test(c):
     await tap(40,700); ok("hidden when deselected",not await js(vis))
     await tap(290,330); r=await js("(r=>[r.x+r.width/2,r.y+r.height/2,r.height])($('btn-delete').getBoundingClientRect())")
     n0=await js(f"{L}.length"); await tap(r[0],r[1])
+    try: await until(f"{L}.length==={n0-1}")   # the click a tap makes comes a moment after the gesture
+    except AssertionError: pass
     ok("tap deletes selection",await js(f"{L}.length")==n0-1 and not await js(f"{L}.some(e=>e.data.kind==='rect')") and not await js(vis),r)
     await until(f"{srvn}.then(n=>n==={n0-1})"); ok("server deleted it",True)
     await js("undo()"); await until(f"{srvn}.then(n=>n==={n0})"); ok("undo restores it",await js(f"{L}.some(e=>e.data.kind==='rect')"))

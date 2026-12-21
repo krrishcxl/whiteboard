@@ -18,7 +18,20 @@ jobs:
           python -m venv .venv
           .venv/bin/pip install -q -r requirements.txt
       - name: Fonts for exports and previews
-        run: sudo apt-get install -y -q fonts-dejavu-core fonts-dejavu-extra fonts-noto-core fonts-noto-color-emoji libfribidi0 > /dev/null
+        run: |
+          sudo apt-get install -y -q fonts-dejavu-core fonts-dejavu-extra fonts-noto-core fonts-noto-color-emoji libfribidi0 > /dev/null
+          # Chrome draws text with the fonts the server uses here, so exports can be compared with the page
+          mkdir -p ~/.config/fontconfig
+          cat > ~/.config/fontconfig/fonts.conf <<'XML'
+          <?xml version="1.0"?>
+          <!DOCTYPE fontconfig SYSTEM "fonts.dtd">
+          <fontconfig>
+            <alias binding="strong"><family>sans-serif</family><prefer><family>DejaVu Sans</family></prefer></alias>
+            <alias binding="strong"><family>serif</family><prefer><family>DejaVu Serif</family></prefer></alias>
+            <alias binding="strong"><family>monospace</family><prefer><family>DejaVu Sans Mono</family></prefer></alias>
+          </fontconfig>
+          XML
+          fc-match sans-serif
       - name: Run tests
         run: python tests/run.py
       - name: Keep logs and screenshots

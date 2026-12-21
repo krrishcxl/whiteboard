@@ -15,7 +15,7 @@ async def closed(w):
     try:
         while True: await asyncio.wait_for(w.recv(),5)
     except websockets.ConnectionClosed as e: return e.rcvd.code if e.rcvd else None
-def conn(i,h,**k): return websockets.connect(f"ws://{H}/api/v1/whiteboards/{i}/ws",additional_headers=h,**k)
+def conn(i,h,**k): return websockets.connect(f"ws://{H}/api/v1/whiteboards/{i}/ws",additional_headers=h,close_timeout=1,**k)  # leaving a busy board need not wait 10 s
 async def t(c):
     db=cdp.CTL["db"]; o,x=hd("owner"),hd("other")
     new=lambda v,h=o: requests.post(B+"/whiteboards",headers=h,json={"title":v,"visibility":v}).json()
