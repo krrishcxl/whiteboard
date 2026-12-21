@@ -267,6 +267,8 @@ Press `?` on a board for this list. Use `Cmd` instead of `Ctrl` on a Mac.
 | `Ctrl+D` | Duplicate |
 | `Ctrl+A` | Select all |
 | `Shift+click` | Add to or remove from the selection |
+| `Shift` while drawing | Square, circle, or a line at 45° steps (on touch screens: the **Square** setting in the style panel) |
+| `Alt`/`⌥` while drawing | Draw a shape from its centre |
 | `Shift` while resizing | Keep proportions |
 | Arrow keys | Nudge the selection; with `Shift`, 10 times further |
 | `]` / `[` | Bring to front, send to back |

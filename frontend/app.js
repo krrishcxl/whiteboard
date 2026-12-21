@@ -16,8 +16,8 @@ const FILL_COLORS = {
 // Which style controls each tool uses
 const TOOL_PROPS = {
   select: [], pan: [], comment: [], pen: ['color', 'strokeWidth', 'opacity'], marker: ['color', 'markerWidth'], eraser: ['eraserWidth'],
-  rect: ['color', 'fill', 'strokeWidth', 'opacity'], ellipse: ['color', 'fill', 'strokeWidth', 'opacity'],
-  line: ['color', 'strokeWidth', 'opacity'], arrow: ['color', 'strokeWidth', 'opacity'], text: ['color', 'textSize', 'opacity'],
+  rect: ['color', 'fill', 'strokeWidth', 'opacity', 'snap'], ellipse: ['color', 'fill', 'strokeWidth', 'opacity', 'snap'],
+  line: ['color', 'strokeWidth', 'opacity', 'snap'], arrow: ['color', 'strokeWidth', 'opacity', 'snap'], text: ['color', 'textSize', 'opacity'],
 }
 const SIZE_RANGE = { strokeWidth: [1, 40], markerWidth: [4, 80], eraserWidth: [10, 120], textSize: [8, 160] }
 const SHAPES = ['rect', 'ellipse', 'line', 'arrow']
@@ -40,7 +40,7 @@ const S = {
   opacity: 1.0, fill: 'transparent',
   lock: false,       // keep a shape or text tool on after using it
   drawing: false, panning: false, panStart: null,
-  pts: [], shapeStart: null, currentId: null,
+  pts: [], shapeStart: null, currentId: null, snap: false, mods: { shift: false, alt: false }, lastPt: null,
   ws: null, wsReady: false,
   undoStack: [],   // [{type:'create'|'delete'|'move'|'change', ...}]
   redoStack: [],
@@ -1073,7 +1073,7 @@ function onDown(e) {
 
   S.drawing   = true
   S.currentId = newId()
-  if (SHAPES.includes(S.tool)) S.shapeStart = [wx, wy]
+  if (SHAPES.includes(S.tool)) { S.shapeStart = [wx, wy]; S.lastPt = [wx, wy]; S.mods = { shift: e.shiftKey, alt: e.altKey } }
   else S.pts = [[wx, wy]]
 }
 
@@ -1110,15 +1110,49 @@ function inProgress(tool, wx, wy) {
       opacity: tool === 'marker' ? 0.35 : S.opacity, tool,
     },
   }
-  const [x, y] = S.shapeStart
+  const { x, y, w, h } = shapeBox(tool, S.shapeStart, wx, wy)
   return {
     type: 'shape',
     data: {
-      kind: tool, x, y, w: wx - x, h: wy - y, color: S.color, opacity: S.opacity,
+      kind: tool, x, y, w, h, color: S.color, opacity: S.opacity,
       style: { stroke: S.color, fill: S.fill, width: S.strokeWidth },
     },
   }
 }
+
+// Shift, or the snap setting: squares, circles, and lines at 45° steps. Alt: from the centre out
+const DIRECTIONS = [[1, 0], [1, 1], [0, 1], [-1, 1], [-1, 0], [-1, -1], [0, -1], [1, -1]]
+function shapeBox(tool, [x, y], wx, wy) {
+  let dx = wx - x, dy = wy - y
+  if (S.snap || S.mods.shift) {
+    if (tool === 'rect' || tool === 'ellipse') {
+      const d = Math.max(Math.abs(dx), Math.abs(dy))
+      dx = dx < 0 ? -d : d; dy = dy < 0 ? -d : d
+    } else {
+      const [ux, uy] = DIRECTIONS[(Math.round(Math.atan2(dy, dx) / (Math.PI / 4)) + 8) % 8]
+      const len = Math.hypot(dx, dy) / Math.hypot(ux, uy)
+      dx = ux * len; dy = uy * len
+    }
+  }
+  return S.mods.alt ? { x: x - dx, y: y - dy, w: 2 * dx, h: 2 * dy } : { x, y, w: dx, h: dy }
+}
+
+function drawShapePreview() {
+  clearOver()
+  overCtx.save(); applyCam(overCtx)
+  renderEl(overCtx, inProgress(S.tool, ...S.lastPt))
+  overCtx.restore()
+}
+
+// Pressing or letting go of Shift or Alt mid-drag changes the shape at once
+function shapeKeys(e) {
+  if (!S.drawing || !SHAPES.includes(S.tool) || !['Shift', 'Alt'].includes(e.key)) return
+  e.preventDefault()   // Alt alone would focus the browser's menu on some systems
+  S.mods = { shift: e.shiftKey, alt: e.altKey }
+  drawShapePreview()
+}
+document.addEventListener('keydown', shapeKeys, true)
+document.addEventListener('keyup', shapeKeys, true)
 
 function onMove(e) {
   if (!S.boardId) return
@@ -1158,10 +1192,8 @@ function onMove(e) {
     eraseTo([wx, wy]); renderAll(); drawEraserRing(e)
   } else if (S.drawing) {
     if (!SHAPES.includes(S.tool)) S.pts.push([wx, wy])
-    clearOver()
-    overCtx.save(); applyCam(overCtx)
-    renderEl(overCtx, inProgress(S.tool, wx, wy))
-    overCtx.restore()
+    S.lastPt = [wx, wy]; S.mods = { shift: e.shiftKey, alt: e.altKey }
+    drawShapePreview()
   } else if (!S.spaceDown && S.tool === 'select') {
     overCvs.style.cursor = HANDLE_CURSORS[handleAt(wx, wy)] ?? (hitTest(wx, wy) ? 'move' : 'default')
   } else if (!S.spaceDown && S.tool === 'eraser') drawEraserRing(e)
@@ -1201,6 +1233,7 @@ function onUp(e) {
   const [wx, wy] = worldPt(e)
   clearOver()
   if (S.pts.length === 1) S.pts.push([wx + 0.5, wy + 0.5])
+  S.mods = { shift: e.shiftKey, alt: e.altKey }
   const { type, data } = inProgress(S.tool, wx, wy)
   if (type === 'shape' && Math.abs(data.w) < 3 && Math.abs(data.h) < 3) return
 
@@ -2533,6 +2566,10 @@ function refFromLink(text) {
   } catch { return '' }
 }
 
+function initSnap() {
+  $('snap-check').addEventListener('change', () => { S.snap = $('snap-check').checked; syncUI() })
+}
+
 function initHome() {
   const search = $('home-search')
   const openLink = () => { const ref = refFromLink(search.value.trim()); if (ref) loadBoard(ref); return ref }
@@ -2913,7 +2950,7 @@ function syncUI() {
   const size = props.find(p => SIZE_RANGE[p])
   const state = {
     n, props, tool: S.tool, lock: S.lock, undo: !!S.undoStack.length, redo: !!S.redoStack.length,
-    color: String(value('color')).toLowerCase(), fill: String(value('fill')).toLowerCase(),
+    color: String(value('color')).toLowerCase(), fill: String(value('fill')).toLowerCase(), snap: S.snap,
     size: size && value(size), opacity: value('opacity'),
     kept: n > 0 && !selectedLive().some(eid => canDelete(S.elements.get(eid))),
   }
@@ -2940,6 +2977,9 @@ function syncUI() {
   $('p-color').hidden = !props.includes('color')
   $('p-fill').hidden = !props.includes('fill')
   $('p-opacity').hidden = !props.includes('opacity')
+  $('p-snap').hidden = !props.includes('snap')
+  $('snap-lbl').textContent = { rect: 'Square', ellipse: 'Circle' }[S.tool] ?? 'Snap to 45°'
+  $('snap-check').checked = S.snap
   $('p-size').hidden = !size
   showSwatches('palette', state.color); showSwatches('fill-palette', state.fill)
   $('style-dot').style.background = state.color
@@ -3055,6 +3095,7 @@ async function init() {
   // Board mgmt
   $('btn-export').addEventListener('click', exportImage)
   initHome()
+  initSnap()
   initAdmin()
 
   // Account

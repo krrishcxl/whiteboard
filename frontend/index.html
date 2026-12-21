@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, interactive-widget=resizes-content">
   <title>Whiteboard AI</title>
-  <link rel="stylesheet" href="/static/style.css?v=7">
+  <link rel="stylesheet" href="/static/style.css?v=8">
 </head>
 <body data-chat="off">
 <div id="app">
@@ -81,6 +81,7 @@
           <input type="range" id="w-slider" min="1" max="40"></label>
         <label class="prop" id="p-opacity"><span class="prop-lbl">Opacity <b id="op-val"></b></span>
           <input type="range" id="op-slider" min="10" max="100"></label>
+        <label class="prop prop-check" id="p-snap" title="The same as holding Shift while drawing"><input type="checkbox" id="snap-check"> <span id="snap-lbl">Square</span></label>
       </div>
 
       <div id="sel-bar" class="bar" role="toolbar" aria-label="Selection" hidden>
@@ -258,6 +259,8 @@
     <dt>Duplicate</dt><dd>Ctrl/⌘ + D</dd>
     <dt>Select all</dt><dd>Ctrl/⌘ + A</dd>
     <dt>Add to selection</dt><dd>Shift + click</dd>
+    <dt>Square, circle, 45° line</dt><dd>Shift while drawing</dd>
+    <dt>Draw from the centre</dt><dd>Alt/⌥ while drawing</dd>
     <dt>Keep proportions</dt><dd>Shift while resizing</dd>
     <dt>Nudge</dt><dd>Arrow keys, Shift for 10×</dd>
     <dt>Front / back</dt><dd>] / [</dd>
@@ -267,6 +270,6 @@
   <div class="dlg-row"><button type="button" class="btn btn-primary" data-close>Close</button></div>
 </dialog>
 
-<script src="/static/app.js?v=7"></script>
+<script src="/static/app.js?v=8"></script>
 </body>
 </html>
