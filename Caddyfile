@@ -2,3 +2,6 @@
 	encode gzip
 	reverse_proxy app:8000
 }
+
+# Optional: other names that should lead to DOMAIN, such as www. See caddy/redirect.caddy.example
+import /etc/caddy/sites/*.caddy

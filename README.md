@@ -166,7 +166,7 @@ On a server with Docker, and a domain name pointing at it:
 2. `docker compose up -d --build`
 3. `docker compose exec app python -m server.admin create-user NAME`
 
-Caddy gets and renews the https certificate; ports 80 and 443 must be open. Boards are in the `board-data` volume, which survives updates. `docker compose down -v` deletes it.
+Caddy gets and renews the https certificate; ports 80 and 443 must be open. To send other names here, such as `www` or a second domain, copy `caddy/redirect.caddy.example` to `caddy/redirect.caddy` and list them. Boards are in the `board-data` volume, which survives updates. `docker compose down -v` deletes it.
 
 **Without Docker:** set `REQUIRE_HTTPS=true`, run `uvicorn server.main:app --host 127.0.0.1 --port 8000`, and put an https proxy such as Caddy or nginx in front. It must pass on `Host` and `X-Forwarded-Proto`, and support WebSockets. For text in previews and API exports, install the fonts and `libfribidi0` listed in the `Dockerfile`; without them, some scripts show as boxes or with letters unjoined.
 

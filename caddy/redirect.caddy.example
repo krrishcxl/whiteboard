@@ -1,0 +1,6 @@
+# Copy this file to redirect.caddy in the same folder, list the other names, and restart Caddy:
+#   docker compose restart caddy
+# Each name needs a DNS record pointing at this server; Caddy gets a certificate for each.
+www.example.com, example.org, www.example.org {
+	redir https://{$DOMAIN}{uri} permanent
+}

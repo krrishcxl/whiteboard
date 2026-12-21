@@ -6,3 +6,6 @@ backups/
 .DS_Store
 __pycache__
 
+
+# Server-specific Caddy settings
+caddy/*.caddy
