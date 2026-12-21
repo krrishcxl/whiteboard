@@ -45,7 +45,8 @@ async def test(c):
     ok("pinch cancels a move",abs(await js(f"{L}.find(e=>e.data.kind==='rect').data.x")-x1)<.01)
     await js("S.cam={x:0,y:0,scale:1};doZoom(1,0,0)")
     vis="$('btn-delete').checkVisibility()"
-    tap=lambda x,y: cmd("Input.synthesizeTapGesture",x=x,y=y,gestureSourceType="touch")
+    async def tap(x,y):   # a finger down and up: Chrome's tap gesture makes no click on Linux
+        await t("Start",(x,y)); await t("End")
     ok("delete shown for selection",await js(vis))
     open(SP+"/delete.png","wb").write(base64.b64decode((await cmd("Page.captureScreenshot"))["data"]))
     await tap(40,700); ok("hidden when deselected",not await js(vis))
@@ -61,7 +62,7 @@ async def test(c):
     await t("Start",(60,600)); await t("Cancel"); ok("system cancel is clean",await js("!ptr.active && !ptr.touches.size && !S.drawing"))
     await js("selectTool('text')")
     await js("""window.tr=[];for(const k of ['pointerdown','pointerup','pointercancel','mousedown','mouseup','click','focusin','focusout'])addEventListener(k,e=>tr.push(k+':'+(e.target.id||e.target.tagName)+(e.clientX!==undefined?'@'+Math.round(e.clientX)+','+Math.round(e.clientY):'')+(e.defaultPrevented?'!':'')),true)""")
-    await cmd("Input.synthesizeTapGesture",x=80,y=450,gestureSourceType="touch")
+    await tap(80,450)
     ok("text box stays focused",await js("document.activeElement.id==='text-in' && $('text-wrap').style.display==='block'"), await js("JSON.stringify({tr,active:document.activeElement.id,disp:$('text-wrap').style.display,tool:S.tool,ptr:{a:ptr.active,p:ptr.pinch,t:ptr.touches.size}})"))
     await cmd("Input.insertText",text="hello"); 
     await js("selectTool('pen')"); await swipe((60,680),(200,700))

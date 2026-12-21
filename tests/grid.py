@@ -58,7 +58,8 @@ async def t(c):
     t=await c.js(L+".find(e=>e.type==='text').data"); ok("text on the grid",on(t["x"]) and on(t["y"]),t)
     # remembered, then off
     before=await c.js(L+".length"); await saved()
-    await c.cmd("Page.reload"); await c.until("document.readyState==='complete'&&typeof S!=='undefined'&&S.wsReady&&%s.length===%d"%(L,before))
+    t0=await c.js("performance.timeOrigin")   # so the old page cannot pass for the new one
+    await c.cmd("Page.reload"); await c.until("performance.timeOrigin!==%r&&document.readyState==='complete'&&typeof S!=='undefined'&&S.wsReady&&%s.length===%d"%(t0,L,before))
     ok("remembered after reload",await c.js("S.grid&&$('btn-grid').getAttribute('aria-pressed')==='true'"))
     await press("#btn-grid"); ok("button turns it off",await c.js("!S.grid&&localStorage.getItem('wb_grid')==='0'"))
     d=await shape("rect",(403,207),(497,261)); ok("free again",not all(on(d[k]) for k in "xywh"),d)

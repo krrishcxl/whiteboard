@@ -29,9 +29,12 @@ jobs:
             <alias binding="strong"><family>sans-serif</family><prefer><family>DejaVu Sans</family></prefer></alias>
             <alias binding="strong"><family>serif</family><prefer><family>DejaVu Serif</family></prefer></alias>
             <alias binding="strong"><family>monospace</family><prefer><family>DejaVu Sans Mono</family></prefer></alias>
+            <alias binding="strong"><family>Arial</family><family>Helvetica</family><family>Liberation Sans</family><prefer><family>DejaVu Sans</family></prefer></alias>
+            <alias binding="strong"><family>Times New Roman</family><family>Liberation Serif</family><prefer><family>DejaVu Serif</family></prefer></alias>
+            <alias binding="strong"><family>Courier New</family><family>Liberation Mono</family><prefer><family>DejaVu Sans Mono</family></prefer></alias>
           </fontconfig>
           XML
-          fc-match sans-serif
+          fc-match sans-serif; fc-match Arial; fc-match "bold:family=Arial"
       - name: Run tests
         run: python tests/run.py
       - name: Keep logs and screenshots

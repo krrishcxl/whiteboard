@@ -46,7 +46,7 @@ async def t(c):
     await c.js("selectTool('pen')"); await drag((600,400),(800,400)); await c.js("selectTool('eraser')"); await drag((600,400),(800,400)); ok("eraser spares pictures",await c.js(L+".map(e=>e.type).join()")=="image")
     await c.js("selectTool('select')"); await c.click(560,330); ok("click selects",await c.js("S.selected.size")==1); await c.js("setStyle('opacity',.5);finishEdit()"); await c.js("deleteSelected()"); await c.js("undo()"); await c.until("!saves.queue.length"); ok("delete and undo",await c.js(L+".length")==1)
     # reload
-    b=await c.js("S.boardId"); await c.cmd("Page.reload"); await asyncio.sleep(.3); await c.until(f"typeof S!=='undefined'&&S.boardId==='{b}'&&pictures.size===1&&[...pictures.values()].every(p=>p.ready)"); ok("there after reload",await c.js(L+"[0].data.opacity")==.5)
+    b=await c.js("S.boardId"); t0=await c.js("performance.timeOrigin"); await c.cmd("Page.reload"); await c.until(f"performance.timeOrigin!=={t0!r}&&typeof S!=='undefined'&&S.boardId==='{b}'&&pictures.size===1&&[...pictures.values()].every(p=>p.ready)"); ok("there after reload",await c.js(L+"[0].data.opacity")==.5)
     w=await c.js("(async()=>{const {width,height}=renderExport();return [width,height]})()"); ok("browser export",w[0]==2*480,w)
     await c.js("""window.mk=(w,h,type='image/png',name='a.png')=>new Promise(d=>{const k=document.createElement('canvas');k.width=w;k.height=h;k.getContext('2d').fillRect(0,0,w,h);k.toBlob(b=>d(new File([b],name,{type})),'image/png')});
       window.fire=(t,fs,data={})=>{const dt=window.dt=new DataTransfer();fs.forEach(f=>dt.items.add(f));for(const k in data)dt.setData(k,data[k]);document.body.dispatchEvent(new ClipboardEvent(t,{clipboardData:dt,bubbles:true,cancelable:true}))};0""")
