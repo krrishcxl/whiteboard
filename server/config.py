@@ -46,3 +46,15 @@ BACKUP_KEEP: int = int(os.getenv("BACKUP_KEEP") or 14)  # daily copies to keep; 
 AI_ENABLED: bool = _flag("AI_ENABLED")
 AI_MODEL: str = os.getenv("WB_MODEL", "gpt-4o")
 MAX_EVENTS_PER_BATCH: int = 500
+
+# Email, for telling people a board was shared with them. Off unless MAIL_BACKEND is set
+MAIL_BACKEND: str = os.getenv("MAIL_BACKEND", "").strip().lower()  # "ses" or "smtp"
+MAIL_FROM: str = os.getenv("MAIL_FROM", "").strip()  # e.g. Drawl <noreply@drawl.app>
+AWS_REGION: str = os.getenv("AWS_REGION", "").strip() or "us-east-1"  # for ses; credentials come from AWS's usual places
+SMTP_HOST: str = os.getenv("SMTP_HOST", "").strip()
+SMTP_PORT: int = int(os.getenv("SMTP_PORT", "") or 587)
+SMTP_USER: str = os.getenv("SMTP_USER", "").strip()
+SMTP_PASSWORD: str = os.getenv("SMTP_PASSWORD", "")
+SMTP_SECURITY: str = os.getenv("SMTP_SECURITY", "").strip().lower() or "starttls"  # starttls, ssl or none
+# Where links in emails point. Defaults to https://DOMAIN
+PUBLIC_URL: str = (os.getenv("PUBLIC_URL", "").strip() or (f"https://{os.getenv('DOMAIN', '').strip()}" if os.getenv("DOMAIN", "").strip() else "")).rstrip("/")

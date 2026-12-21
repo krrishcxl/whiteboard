@@ -39,6 +39,16 @@ CREATE TABLE IF NOT EXISTS users (
     can_use_ai     INTEGER NOT NULL DEFAULT 0   -- may use the AI chat, where a board also allows it
 );
 
+-- Emails sent to say a board was shared, so nobody gets a flood of them
+CREATE TABLE IF NOT EXISTS share_notices (
+    whiteboard_id  TEXT NOT NULL,
+    user_id        TEXT NOT NULL,
+    sender_id      TEXT NOT NULL,
+    sent_at        TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS share_notices_to ON share_notices (whiteboard_id, user_id, sent_at);
+CREATE INDEX IF NOT EXISTS share_notices_from ON share_notices (sender_id, sent_at);
+
 -- What site admins did, newest last. Names are kept so entries stay readable after deletions
 CREATE TABLE IF NOT EXISTS admin_log (
     id           INTEGER PRIMARY KEY AUTOINCREMENT,

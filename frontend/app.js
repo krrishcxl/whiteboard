@@ -2714,7 +2714,7 @@ async function loadPeople() {
 
 function initShare() {
   $('btn-share').addEventListener('click', () => {
-    $('share-err').textContent = ''; $('share-copy').textContent = 'Copy link'
+    $('share-err').textContent = $('share-note').textContent = ''; $('share-copy').textContent = 'Copy link'
     $('share-delete').classList.remove('sure'); $('share-delete').textContent = 'Delete board'
     $('share-people').replaceChildren(); $('share-add').reset()
     showShare(); $('share').showModal(); loadPeople()
@@ -2735,8 +2735,9 @@ function initShare() {
   $('share-add').addEventListener('submit', e => {
     e.preventDefault()
     changeShare(async boardId => {
-      await apiFetch('PUT', `/whiteboards/${boardId}/members`, { user: $('share-user').value, role: $('share-user-role').value })
+      const added = await apiFetch('PUT', `/whiteboards/${boardId}/members`, { user: $('share-user').value, role: $('share-user-role').value })
       $('share-add').reset()
+      $('share-note').textContent = added.emailed ? `We emailed ${added.username} a link.` : ''
     })
   })
   const patch = body => changeShare(async boardId => {

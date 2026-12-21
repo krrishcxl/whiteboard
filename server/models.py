@@ -85,6 +85,7 @@ class MemberOut(BaseModel):
     username: str
     role: Role
     can_use_agent: bool
+    emailed: bool = False  # told by email that the board was shared with them
 
 
 # ---------- Site admin ----------

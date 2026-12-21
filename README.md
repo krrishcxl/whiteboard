@@ -168,6 +168,17 @@ New boards are private. The owner can open **Share** to change that:
 
 Only the owner can change a board's title or sharing, or delete it.
 
+### Email
+
+When an owner adds someone to a board by name, that person gets an email with a link, at the address they sign in with. Accounts with only a password have no address, so they get none. Changing someone's role sends nothing, and each person gets at most one email a day about the same board. One person can send up to 50 a day.
+
+Email is off until you choose how to send it in `.env`:
+
+- **Amazon SES:** `MAIL_BACKEND=ses`, `MAIL_FROM=Drawl <noreply@your-domain>` and `AWS_REGION`. Verify the domain in SES first. The server needs permission for `ses:SendRawEmail` on that identity, best given by a role attached to the server (in Docker on EC2, set the instance's metadata hop limit to 2 so the container can use it).
+- **Any other provider:** `MAIL_BACKEND=smtp` with `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD` and `SMTP_SECURITY` (`starttls`, `ssl` or `none`).
+
+Links point to `https://DOMAIN`, or to `PUBLIC_URL` if set. A failed email is logged and does not stop the sharing.
+
 ---
 
 ## Production
