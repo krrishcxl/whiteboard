@@ -122,7 +122,18 @@ python -m server.admin create-user NAME       # asks for a password
 python -m server.admin reset-password NAME    # also signs them out everywhere
 python -m server.admin claim-boards NAME      # take over boards that belong to no account
 python -m server.admin list-users
+python -m server.admin make-admin NAME        # a site admin; remove-admin NAME undoes it
 ```
+
+### Site admins
+
+A site admin manages every account and board from **Account → Site admin**:
+
+- **People:** find anyone by username or sign-in email; make or remove admins; turn an account off or on; sign someone out everywhere; delete an account, either handing its boards to you or deleting them with it.
+- **Boards:** find any board by title or owner; open it with the owner's rights; give it to another owner (the previous owner can still edit it); delete it, and restore deleted boards.
+- **Activity:** everything admins did, including opening a board only admin rights let them into.
+
+Turning someone off or signing them out takes effect at once, even on boards they have open. You cannot remove your own admin rights or turn yourself off, so there is always an admin. Make the first one with `make-admin` on the server.
 
 ### Signing in with Google
 
@@ -403,6 +414,22 @@ curl -X POST http://localhost:8000/api/v1/auth/token \
 | `PUT`    | `/whiteboards/:id/comments/:thread_id/resolved` | `{"resolved": true}` or `false` |
 | `DELETE` | `/whiteboards/:id/comments/:comment_id` | Delete your own or, as owner, anyone's |
 | `DELETE` | `/whiteboards/:id` | Soft-delete a board       |
+
+### Site admin
+
+Site admins only. Every change is recorded in the log.
+
+| Method   | Path | Description |
+|----------|------|-------------|
+| `GET`    | `/admin/users?q=` | Accounts, with sign-in emails and number of boards |
+| `PATCH`  | `/admin/users/:id` | `{"is_admin": true}`, `{"disabled": true}` (also signs them out) |
+| `POST`   | `/admin/users/:id/sign-out` | End every session |
+| `DELETE` | `/admin/users/:id?boards=transfer` | Delete an account; `transfer` gives you its boards, `delete` deletes them |
+| `GET`    | `/admin/boards?q=&status=active` | Every board; `status=deleted` for deleted ones |
+| `PATCH`  | `/admin/boards/:id` | Change the owner: `{"owner": "kim"}` (username or email) |
+| `DELETE` | `/admin/boards/:id` | Delete a board |
+| `POST`   | `/admin/boards/:id/restore` | Restore a deleted board |
+| `GET`    | `/admin/log` | What admins did, newest first |
 
 ### Events & Snapshot
 

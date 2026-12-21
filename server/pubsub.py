@@ -30,5 +30,10 @@ class PubSub:
         for q in list(self._subs.get(whiteboard_id, [])):
             await q.put(message)
 
+    async def publish_all(self, message: Any) -> None:
+        """Send to every open board, e.g. when an account is signed out or turned off."""
+        for whiteboard_id in list(self._subs):
+            await self.publish(whiteboard_id, message)
+
 
 pubsub = PubSub()

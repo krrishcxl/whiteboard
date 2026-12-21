@@ -90,6 +90,7 @@ const AUTH_RESULTS = {
   'cancelled':   'Sign-in was cancelled.',
   'expired':     'That sign-in took too long or was started in another browser. Try again.',
   'not-invited': 'That account has no access yet. Ask the administrator to invite you.',
+  'disabled':    'This account has been turned off. Ask a site admin.',
   'failed':      'Sign-in did not work. Try again, or use your password.',
 }
 
@@ -117,7 +118,8 @@ function providerBtn(provider, label, link) {
 function setUser(user) {
   if (S.userId && S.userId !== user.id) { location.reload(); return }   // someone else signed in
   S.userId = user.id; S.username = user.username
-  S.hasPassword = user.has_password; S.linked = user.linked
+  S.hasPassword = user.has_password; S.linked = user.linked; S.isAdmin = !!user.is_admin
+  $('account-admin').hidden = !S.isAdmin
   $('btn-account').hidden = false
   $('btn-account').textContent = user.username[0].toUpperCase()
   $('btn-account').title = 'Signed in as ' + user.username
@@ -187,6 +189,7 @@ function initAccount() {
   $('login-switch').addEventListener('click', () => showLoginMode($('login').dataset.mode !== 'signup'))
 
   $('btn-account').addEventListener('click', showAccount)
+  $('account-admin').addEventListener('click', () => { $('account').close(); openAdmin() })
   $('account-form').addEventListener('submit', async e => {
     e.preventDefault()
     try {
@@ -2194,6 +2197,211 @@ function editTitle(label, title, save) {
   input.focus(); input.select()
 }
 
+// ─── Site admin: every account and board ──────────────────────────────────────
+const admin = { view: 'users', page: 1, loads: 0, timer: null }
+
+function openAdmin() {
+  finishEdit(); closePopups()
+  $('admin-err').textContent = ''
+  if (!$('admin').hidden) return
+  $('admin').hidden = false
+  document.body.classList.add('at-home')
+  for (const id of ['cv', 'chat', 'home']) $(id).inert = true
+  $('admin-search').value = ''
+  showAdminView(admin.view)
+}
+
+function closeAdmin() {
+  admin.loads++
+  $('admin').hidden = true
+  $('home').inert = false
+  if ($('home').hidden) {
+    document.body.classList.remove('at-home')
+    for (const id of ['cv', 'chat']) $(id).inert = false
+  }
+  if (!S.boardId && $('home').hidden) openHome()
+}
+
+function showAdminView(view) {
+  admin.view = view
+  for (const t of document.querySelectorAll('.admin-tab')) t.setAttribute('aria-pressed', t.dataset.view === view)
+  $('admin-bar').hidden = view === 'log'
+  $('admin-deleted-lbl').hidden = view !== 'boards'
+  $('admin-search').placeholder = view === 'users' ? 'Search by username or email' : 'Search by name or owner'
+  $('admin-list').replaceChildren()
+  loadAdmin()
+}
+
+const adminFail = e => e.status ? e.message : 'The server cannot be reached.'
+
+async function loadAdmin(page = 1) {
+  const load = ++admin.loads, view = admin.view
+  clearTimeout(admin.timer)
+  const note = $('admin-note'), more = $('admin-more')
+  if (page === 1) more.hidden = true
+  more.disabled = true
+  if (!$('admin-list').children.length) note.textContent = 'Loading…'
+  try {
+    const query = new URLSearchParams({ page, per_page: 50 })
+    if (view !== 'log') query.set('q', $('admin-search').value.trim())
+    if (view === 'boards') query.set('status', $('admin-deleted').checked ? 'deleted' : 'active')
+    const res = await apiFetch('GET', `/admin/${view}?${query}`)
+    if (load !== admin.loads) return
+    admin.page = page
+    const rows = res.data.map({ users: userRow, boards: adminBoardRow, log: logRow }[view])
+    if (page === 1) $('admin-list').replaceChildren(...rows)
+    else $('admin-list').append(...rows)
+    more.hidden = page >= res.pagination.total_pages
+    note.textContent = res.pagination.total ? ''
+      : view === 'log' ? 'No admin actions yet.' : query.get('q') ? `Nothing matches “${query.get('q')}”.`
+      : view === 'boards' && $('admin-deleted').checked ? 'No deleted boards.' : 'Nothing here yet.'
+  } catch (e) {
+    if (load !== admin.loads) return
+    note.textContent = 'Could not load: ' + adminFail(e) + ' '
+    if (e.status !== 403) note.append(makeBtn('Try again', () => loadAdmin(page)))
+  } finally {
+    if (load === admin.loads) more.disabled = false
+  }
+}
+
+// A button that asks once more before doing something with lasting effects
+function adminBtn(text, run, { confirm, danger } = {}) {
+  const b = make('button', 'btn' + (danger ? ' danger' : ''), text)
+  b.type = 'button'
+  b.addEventListener('click', async () => {
+    if (confirm && !b.classList.contains('sure')) {
+      b.classList.add('sure'); b.textContent = confirm
+      setTimeout(() => { b.classList.remove('sure'); b.textContent = text }, 5000)
+      return
+    }
+    await adminRun(b, run)
+  })
+  return b
+}
+
+async function adminRun(button, run) {
+  $('admin-err').textContent = ''
+  const row = button.closest('li')
+  for (const b of row.querySelectorAll('button, input')) b.disabled = true
+  try { await run() }
+  catch (e) { $('admin-err').textContent = adminFail(e) }
+  for (const b of row.querySelectorAll('button, input')) b.disabled = false
+}
+
+function adminRow(main, acts) {
+  const li = make('li', 'adm-row'), box = make('div', 'adm-acts')
+  box.append(...acts)
+  li.append(main, box)
+  return li
+}
+
+function badge(text, kind = '') { return make('span', 'badge ' + kind, text) }
+
+function userRow(u) {
+  const me = u.id === S.userId, main = make('div', 'adm-main'), name = make('div', 'adm-name', u.username)
+  if (me) name.append(badge('You', 'me'))
+  if (u.is_admin) name.append(badge('Admin'))
+  if (u.disabled) name.append(badge('Turned off', 'off'))
+  const signIn = [...u.emails, ...(u.has_password ? ['password'] : [])].join(' · ') || 'no way to sign in'
+  main.append(name, make('div', 'adm-meta', `${signIn} · joined ${new Date(u.created_at).toLocaleDateString()} · ${u.boards} board${u.boards === 1 ? '' : 's'}`))
+
+  const replace = async change => {
+    const fresh = await apiFetch('PATCH', `/admin/users/${u.id}`, change)
+    row.replaceWith(userRow(fresh))
+  }
+  const acts = []
+  if (!(me && u.is_admin)) acts.push(u.is_admin ? adminBtn('Remove admin', () => replace({ is_admin: false }))
+    : adminBtn('Make admin', () => replace({ is_admin: true }), { confirm: 'Make admin?' }))
+  if (!me) {
+    acts.push(u.disabled ? adminBtn('Turn on', () => replace({ disabled: false }))
+      : adminBtn('Turn off', () => replace({ disabled: true }), { confirm: 'Turn off?', danger: true }))
+    acts.push(adminBtn('Sign out everywhere', () => apiFetch('POST', `/admin/users/${u.id}/sign-out`), { confirm: 'Sign out?' }))
+    acts.push(adminBtn('Delete…', () => askDelete(), { danger: true }))
+  }
+  const row = adminRow(main, acts)
+
+  function askDelete() {
+    if (row.querySelector('.adm-ask')) return
+    const ask = make('div', 'adm-ask')
+    const go = boards => adminBtn(boards === 'transfer' ? 'Delete, give boards to me' : 'Delete with their boards', async () => {
+      await apiFetch('DELETE', `/admin/users/${u.id}?boards=${boards}`)
+      row.remove()
+    }, { danger: true })
+    ask.append(make('p', '', `Delete the account ${u.username}? It cannot be undone. Deleted boards can still be restored by an admin.`),
+      go('transfer'), go('delete'), adminBtn('Cancel', () => ask.remove()))
+    row.append(ask)
+    ask.querySelector('button').focus()
+  }
+  return row
+}
+
+function adminBoardRow(b) {
+  const deleted = !!b.deleted_at, main = make('div', 'adm-main')
+  const name = make(deleted ? 'div' : 'a', 'adm-name', b.title)
+  if (!deleted) {
+    name.href = '#' + encodeURIComponent(b.slug)
+    name.addEventListener('click', e => { if (e.metaKey || e.ctrlKey || e.shiftKey) return; e.preventDefault(); openFromAdmin(b) })
+  }
+  const parts = [`Owner: ${b.owner_name || 'nobody'}`, ACCESS_LABELS[b.visibility]]
+  if (b.people) parts.push(`${b.people} ${b.people === 1 ? 'person' : 'people'} added`)
+  if (b.image_bytes) parts.push(`${(b.image_bytes / 1048576).toFixed(1)} MB of images`)
+  parts.push(deleted ? 'deleted ' + timeAgo(b.deleted_at).toLowerCase() : 'changed ' + timeAgo(b.updated_at).toLowerCase())
+  main.append(name, make('div', 'adm-meta', parts.join(' · ')))
+
+  const acts = deleted
+    ? [adminBtn('Restore', async () => { await apiFetch('POST', `/admin/boards/${b.id}/restore`); row.remove() })]
+    : [adminBtn('Open', () => openFromAdmin(b)), adminBtn('Change owner…', () => askOwner()),
+       adminBtn('Delete', async () => { await apiFetch('DELETE', `/admin/boards/${b.id}`); row.remove() }, { confirm: 'Delete?', danger: true })]
+  const row = adminRow(main, acts)
+
+  function askOwner() {
+    if (row.querySelector('.adm-ask')) return
+    const ask = make('form', 'adm-ask'), input = make('input', 'modal-in')
+    input.placeholder = 'Username or email of the new owner'; input.setAttribute('aria-label', 'New owner')
+    input.autocomplete = 'off'; input.autocapitalize = 'none'; input.spellcheck = false; input.required = true
+    const save = make('button', 'btn btn-primary', 'Give it to them')
+    ask.append(input, save, adminBtn('Cancel', () => ask.remove()))
+    ask.addEventListener('submit', e => {
+      e.preventDefault()
+      adminRun(save, async () => row.replaceWith(adminBoardRow(await apiFetch('PATCH', `/admin/boards/${b.id}`, { owner: input.value.trim() }))))
+    })
+    ask.addEventListener('keydown', e => { if (e.key === 'Escape') { e.stopPropagation(); ask.remove() } })
+    row.append(ask)
+    input.focus()
+  }
+  return row
+}
+
+function openFromAdmin(b) {
+  closeAdmin(); closeHome()
+  if (b.id !== S.boardId) loadBoard(b.id)
+}
+
+const ADMIN_ACTIONS = {
+  'user.admin': t => `made ${t} a site admin`, 'user.unadmin': t => `removed ${t}'s admin rights`,
+  'user.disable': t => `turned off ${t}`, 'user.enable': t => `turned on ${t}`,
+  'user.sign_out': t => `signed out ${t} everywhere`, 'user.delete': t => `deleted the account ${t}`,
+  'board.open': t => `opened “${t}”`, 'board.owner': t => `changed the owner of “${t}”`,
+  'board.delete': t => `deleted “${t}”`, 'board.restore': t => `restored “${t}”`,
+}
+
+function logRow(e) {
+  const li = make('li', 'adm-log'), when = make('time', '', timeAgo(e.ts))
+  when.dateTime = e.ts; when.title = new Date(e.ts).toLocaleString()
+  const what = (ADMIN_ACTIONS[e.action] ?? (t => `${e.action} ${t}`))(e.target_name)
+  li.append(when, make('b', '', e.actor_name), ' ' + what + (e.detail ? ` (${e.detail})` : ''))
+  return li
+}
+
+function initAdmin() {
+  $('admin-back').addEventListener('click', closeAdmin)
+  $('admin-more').addEventListener('click', () => loadAdmin(admin.page + 1))
+  for (const t of document.querySelectorAll('.admin-tab')) t.addEventListener('click', () => showAdminView(t.dataset.view))
+  $('admin-search').addEventListener('input', () => { clearTimeout(admin.timer); admin.timer = setTimeout(() => loadAdmin(), 250) })
+  $('admin-search').addEventListener('keydown', e => { if (e.key === 'Enter') loadAdmin() })
+  $('admin-deleted').addEventListener('change', () => { $('admin-list').replaceChildren(); loadAdmin() })
+}
+
 // ─── Home screen: finding and creating boards ─────────────────────────────────
 const home = { scope: 'mine', page: 1, loads: 0, timer: null }
 const PREVIEW_SIDE = 480
@@ -2530,11 +2738,16 @@ async function exportImage() {
 
 // ─── Keyboard ─────────────────────────────────────────────────────────────────
 const isTyping = el => !!el.closest?.('textarea, select, #chat, [contenteditable], input:not([type=range], [type=color], [type=checkbox])')
-const boardHasKeys = target => S.boardId && $('home').hidden && !document.querySelector('dialog[open]') && !isTyping(target)
+const boardHasKeys = target => S.boardId && $('home').hidden && $('admin').hidden && !document.querySelector('dialog[open]') && !isTyping(target)
 const ARROWS = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }
 
 document.addEventListener('keydown', e => {
   if (e.target.closest?.('dialog')) return
+  if (!$('admin').hidden) {
+    const clearing = e.target === $('admin-search') && e.target.value
+    if (e.key === 'Escape' && !clearing && !e.target.closest?.('.adm-ask')) closeAdmin()
+    return
+  }
   if (!$('home').hidden) {
     const clearing = e.target === $('home-search') && e.target.value   // Esc empties the search box first
     if (e.key === 'Escape' && S.boardId && !clearing) closeHome()
@@ -2842,6 +3055,7 @@ async function init() {
   // Board mgmt
   $('btn-export').addEventListener('click', exportImage)
   initHome()
+  initAdmin()
 
   // Account
   initShare()

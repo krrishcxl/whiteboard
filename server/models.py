@@ -87,6 +87,58 @@ class MemberOut(BaseModel):
     can_use_agent: bool
 
 
+# ---------- Site admin ----------
+
+class AdminUserOut(BaseModel):
+    id: str
+    username: str
+    emails: list[str]  # from the providers the account signs in with
+    has_password: bool
+    is_admin: bool
+    disabled: bool
+    created_at: str
+    boards: int  # owned, not deleted
+
+
+class AdminUserUpdate(BaseModel):
+    is_admin: Optional[bool] = None
+    disabled: Optional[bool] = None
+
+
+class AdminBoardOut(BaseModel):
+    id: str
+    slug: str
+    title: str
+    owner_id: Optional[str]
+    owner_name: Optional[str]
+    visibility: str
+    link_role: Role
+    created_at: str
+    updated_at: str
+    deleted_at: Optional[str]
+    people: int  # added by name
+    image_bytes: int
+
+
+class AdminBoardUpdate(BaseModel):
+    owner: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=320)]
+
+
+class AdminLogOut(BaseModel):
+    ts: str
+    actor_name: str
+    action: str
+    target_type: str
+    target_id: str
+    target_name: str
+    detail: str
+
+
+class AdminPage(BaseModel):
+    data: list[Any]
+    pagination: dict[str, int]
+
+
 # ---------- Comments ----------
 
 CommentText = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=4000)]
@@ -235,6 +287,7 @@ class UserOut(BaseModel):
     username: str
     has_password: bool
     linked: list[str] = []  # ids of the providers this account can sign in with
+    is_admin: bool = False
 
 
 class ProviderOut(BaseModel):

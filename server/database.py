@@ -33,7 +33,22 @@ CREATE TABLE IF NOT EXISTS users (
     username       TEXT UNIQUE NOT NULL,
     password_hash  TEXT NOT NULL,
     token_version  INTEGER NOT NULL DEFAULT 0,
-    created_at     TEXT NOT NULL
+    created_at     TEXT NOT NULL,
+    is_admin       INTEGER NOT NULL DEFAULT 0,  -- may manage every account and board
+    disabled_at    TEXT                         -- turned off by an admin: cannot sign in
+);
+
+-- What site admins did, newest last. Names are kept so entries stay readable after deletions
+CREATE TABLE IF NOT EXISTS admin_log (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    ts           TEXT NOT NULL,
+    actor_id     TEXT,
+    actor_name   TEXT NOT NULL,
+    action       TEXT NOT NULL,
+    target_type  TEXT NOT NULL,
+    target_id    TEXT NOT NULL,
+    target_name  TEXT NOT NULL,
+    detail       TEXT NOT NULL DEFAULT ''
 );
 
 -- Accounts at Google or another provider that sign in as one of our users
@@ -124,6 +139,11 @@ async def init_db() -> None:
             columns = {row[1] for row in await cur.fetchall()}
         if "link_role" not in columns:  # made before boards had roles, when everyone could edit
             await db.execute("ALTER TABLE whiteboards ADD COLUMN link_role TEXT NOT NULL DEFAULT 'editor'")
+        async with db.execute("PRAGMA table_info(users)") as cur:
+            columns = {row[1] for row in await cur.fetchall()}
+        if "is_admin" not in columns:  # made before site admins
+            await db.execute("ALTER TABLE users ADD COLUMN is_admin INTEGER NOT NULL DEFAULT 0")
+            await db.execute("ALTER TABLE users ADD COLUMN disabled_at TEXT")
         await db.commit()
 
 

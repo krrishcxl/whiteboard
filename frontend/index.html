@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, interactive-widget=resizes-content">
   <title>Whiteboard AI</title>
-  <link rel="stylesheet" href="/static/style.css?v=6">
+  <link rel="stylesheet" href="/static/style.css?v=7">
 </head>
 <body data-chat="off">
 <div id="app">
@@ -158,6 +158,26 @@
     </div>
   </section>
 
+  <section id="admin" aria-labelledby="admin-title" hidden>
+    <div class="home-in">
+      <button class="link-btn" id="admin-back">← Back</button>
+      <h1 id="admin-title">Site admin</h1>
+      <div class="home-tabs">
+        <button class="home-tab admin-tab" data-view="users" aria-pressed="true">People</button>
+        <button class="home-tab admin-tab" data-view="boards" aria-pressed="false">Boards</button>
+        <button class="home-tab admin-tab" data-view="log" aria-pressed="false">Activity</button>
+      </div>
+      <div class="home-bar" id="admin-bar">
+        <input type="search" id="admin-search" class="modal-in" aria-label="Search" autocomplete="off" autocapitalize="none" spellcheck="false">
+        <label id="admin-deleted-lbl"><input type="checkbox" id="admin-deleted"> Deleted</label>
+      </div>
+      <p id="admin-err" class="form-err" role="alert"></p>
+      <p id="admin-note" role="status"></p>
+      <ul id="admin-list"></ul>
+      <button class="btn" id="admin-more" hidden>Show more</button>
+    </div>
+  </section>
+
 </div>
 
 <dialog id="login" class="dlg" aria-labelledby="login-title">
@@ -184,6 +204,7 @@
     <label>New password <input id="account-new" class="modal-in" type="password" autocomplete="new-password" minlength="10" required></label>
     <button type="submit" class="btn btn-block">Change password</button>
     </fieldset>
+    <button type="button" class="btn btn-block" id="account-admin" hidden>Site admin</button>
     <p id="account-msg" role="status"></p>
     <div class="dlg-row">
       <button type="button" class="btn" id="account-signout">Sign out</button>
@@ -246,6 +267,6 @@
   <div class="dlg-row"><button type="button" class="btn btn-primary" data-close>Close</button></div>
 </dialog>
 
-<script src="/static/app.js?v=6"></script>
+<script src="/static/app.js?v=7"></script>
 </body>
 </html>

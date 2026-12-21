@@ -45,6 +45,11 @@ class User:
     username: str
     token_version: int
     has_password: bool = True  # false for accounts that only sign in through a provider
+    is_admin: bool = False
+    disabled: bool = False
+
+
+DISABLED = "This account has been turned off. Ask a site admin."
 
 
 # ---------- Passwords ----------
@@ -116,7 +121,10 @@ async def set_password(user_id: str, password: str, db: aiosqlite.Connection) ->
 
 
 def _user(row: aiosqlite.Row) -> User:
-    return User(row["id"], row["username"], row["token_version"], bool(row["password_hash"]))
+    return User(
+        row["id"], row["username"], row["token_version"], bool(row["password_hash"]),
+        bool(row["is_admin"]), bool(row["disabled_at"]),
+    )
 
 
 # ---------- Accounts at other providers ----------
@@ -212,6 +220,8 @@ async def authenticate(conn: HTTPConnection, username: str, password: str, db: a
         _failed_by_name.add(name_key)
         _failed_by_address.add(ip)
         raise unauthorized("Wrong username or password.")
+    if row["disabled_at"]:  # said only to someone who knows the password
+        raise forbidden(DISABLED)
     return _user(row)
 
 
@@ -234,7 +244,7 @@ async def user_for_token(token: Optional[str], db: aiosqlite.Connection) -> Opti
         return None
     async with db.execute("SELECT * FROM users WHERE id = ?", (claims["sub"],)) as cur:
         row = await cur.fetchone()
-    if not row or row["token_version"] != claims["ver"]:
+    if not row or row["token_version"] != claims["ver"] or row["disabled_at"]:
         return None
     return _user(row)
 
@@ -264,6 +274,12 @@ async def get_current_user(
     user = await user_for_token(read_token(request), db)
     if not user:
         raise unauthorized("Sign in to continue.")
+    return user
+
+
+async def require_admin(user: User = Depends(get_current_user)) -> User:
+    if not user.is_admin:
+        raise forbidden("Only site admins can do that.")
     return user
 
 

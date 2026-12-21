@@ -1,4 +1,6 @@
 import json
+import time
+from datetime import datetime, timezone
 from typing import Any, Optional
 
 import aiosqlite
@@ -30,18 +32,56 @@ def row_to_wb(row: aiosqlite.Row) -> dict[str, Any]:
 def with_access(row: aiosqlite.Row, client_id: str) -> Optional[dict[str, Any]]:
     """Add what this person may do to a board joined with their membership, or None if nothing.
 
-    Someone invited by name to a shared board gets the better of the two roles.
+    Someone invited by name to a shared board gets the better of the two roles. Site admins
+    may do everything on every board; `as_admin` says when that is the only reason.
     """
     wb = row_to_wb(row)
+    keys = row.keys()
+    if "viewer_disabled" in keys and row["viewer_disabled"]:
+        return None
     if wb["owner_id"] == client_id:
         return {**wb, "role": "owner", "can_use_agent": True}
     roles = [row["member_role"]] if row["member_role"] else []
     if wb["visibility"] != "private":
         roles.append(wb["link_role"])
+    if "viewer_admin" in keys and row["viewer_admin"]:
+        return {**wb, "role": "owner", "can_use_agent": True, "as_admin": True}
     if not roles:
         return None
     role = max(roles, key=_RANK.__getitem__)
     return {**wb, "role": role, "can_use_agent": role == "editor" and bool(row["member_agent"])}
+
+
+async def log_admin(
+    db: aiosqlite.Connection, actor_id: Optional[str], actor_name: str, action: str,
+    target_type: str, target_id: str, target_name: str, detail: str = "",
+) -> None:
+    """Record something a site admin did. The caller commits."""
+    await db.execute(
+        "INSERT INTO admin_log (ts, actor_id, actor_name, action, target_type, target_id, target_name, detail)"
+        " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        (datetime.now(timezone.utc).isoformat(), actor_id, actor_name, action, target_type, target_id, target_name, detail),
+    )
+
+
+_admin_visits: dict[tuple[str, str], float] = {}
+
+
+async def _note_admin_visit(wb: dict[str, Any], client_id: str, db: aiosqlite.Connection) -> None:
+    """Log, at most hourly, that an admin used a board only their admin rights let them in to."""
+    now = time.monotonic()
+    if now - _admin_visits.get((client_id, wb["id"]), -1e9) < 3600:
+        return
+    if len(_admin_visits) > 10_000:
+        _admin_visits.clear()
+    _admin_visits[(client_id, wb["id"])] = now
+    async with db.execute(
+        "SELECT (SELECT username FROM users WHERE id = ?), (SELECT username FROM users WHERE id = ?)",
+        (client_id, wb["owner_id"]),
+    ) as cur:
+        actor, owner = await cur.fetchone()
+    await log_admin(db, client_id, actor or "unknown", "board.open", "board", wb["id"], wb["title"], f"owned by {owner or 'nobody'}")
+    await db.commit()
 
 
 async def get_whiteboard(
@@ -53,10 +93,12 @@ async def get_whiteboard(
     """Fetch a board by id (wb_…) or slug, refusing anyone whose role is below `need`."""
     column = "id" if id_or_slug.startswith("wb_") else "slug"
     async with db.execute(
-        "SELECT w.*, m.role AS member_role, m.can_use_agent AS member_agent FROM whiteboards w"
+        "SELECT w.*, m.role AS member_role, m.can_use_agent AS member_agent,"
+        " v.is_admin AS viewer_admin, v.disabled_at AS viewer_disabled FROM whiteboards w"
+        " LEFT JOIN users v ON v.id = ?"
         " LEFT JOIN members m ON m.whiteboard_id = w.id AND m.user_id = ?"
         f" WHERE w.{column} = ? AND w.deleted_at IS NULL",
-        (client_id, id_or_slug),
+        (client_id, client_id, id_or_slug),
     ) as cur:
         row = await cur.fetchone()
 
@@ -65,4 +107,6 @@ async def get_whiteboard(
         raise not_found("Whiteboard")  # don't reveal private board existence
     if _RANK[wb["role"]] < _RANK[need]:
         raise forbidden(_REFUSALS[need])
+    if wb.pop("as_admin", False):
+        await _note_admin_visit(wb, client_id, db)
     return wb

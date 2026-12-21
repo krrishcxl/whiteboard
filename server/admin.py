@@ -5,6 +5,8 @@
   python -m server.admin claim-boards NAME
   python -m server.admin invite EMAIL          (lets them join through Google or your provider)
   python -m server.admin list-users
+  python -m server.admin make-admin NAME       (may manage every account and board in the app)
+  python -m server.admin remove-admin NAME
   python -m server.admin backup
 """
 import argparse
@@ -19,6 +21,7 @@ from .auth import create_user, find_user, set_password
 from .backup import back_up
 from .config import DATABASE_PATH
 from .database import init_db
+from .db_helpers import log_admin
 
 
 def _ask_password(from_stdin: bool) -> str:
@@ -49,11 +52,12 @@ async def _run(args: argparse.Namespace) -> None:
         db.row_factory = aiosqlite.Row
         if args.command == "list-users":
             async with db.execute(
-                "SELECT username, users.created_at, COUNT(whiteboards.id) AS boards FROM users"
+                "SELECT username, users.created_at, is_admin, disabled_at, COUNT(whiteboards.id) AS boards FROM users"
                 " LEFT JOIN whiteboards ON owner_id = users.id AND deleted_at IS NULL GROUP BY users.id ORDER BY username"
             ) as cur:
                 async for row in cur:
-                    print(f"{row['username']:<32}  joined {row['created_at'][:10]}  {row['boards']} boards")
+                    notes = " admin" * bool(row["is_admin"]) + " (turned off)" * bool(row["disabled_at"])
+                    print(f"{row['username']:<32}  joined {row['created_at'][:10]}  {row['boards']} boards{notes}")
             return
         if args.command == "invite":
             email = args.email.strip().lower()
@@ -75,6 +79,19 @@ async def _run(args: argparse.Namespace) -> None:
         row = await find_user(args.name, db)
         if not row:
             raise ValueError(f"There is no user called {args.name}.")
+        if args.command in ("make-admin", "remove-admin"):
+            make = args.command == "make-admin"
+            if not make:
+                async with db.execute(
+                    "SELECT COUNT(*) FROM users WHERE is_admin = 1 AND disabled_at IS NULL AND id != ?", (row["id"],)
+                ) as cur:
+                    if not (await cur.fetchone())[0]:
+                        print(f"Note: no site admin is left. Make one with: python -m server.admin make-admin NAME")
+            await db.execute("UPDATE users SET is_admin = ? WHERE id = ?", (int(make), row["id"]))
+            await log_admin(db, None, "server console", "user.admin" if make else "user.unadmin", "user", row["id"], row["username"])
+            await db.commit()
+            print(f"{row['username']} is {'now' if make else 'no longer'} a site admin.")
+            return
         if args.command == "reset-password":
             await set_password(row["id"], _ask_password(args.password_stdin), db)
             print(f"Password changed. {row['username']} has been signed out everywhere.")
@@ -85,10 +102,10 @@ async def _run(args: argparse.Namespace) -> None:
 def main() -> None:
     parser = argparse.ArgumentParser(prog="python -m server.admin", description="Manage accounts and backups.")
     sub = parser.add_subparsers(dest="command", required=True)
-    for name in ("create-user", "reset-password", "claim-boards"):
+    for name in ("create-user", "reset-password", "claim-boards", "make-admin", "remove-admin"):
         cmd = sub.add_parser(name)
         cmd.add_argument("name")
-        if name != "claim-boards":
+        if name in ("create-user", "reset-password"):
             cmd.add_argument("--password-stdin", action="store_true", help="read the password from standard input")
         if name == "create-user":
             cmd.add_argument("--claim-boards", action="store_true", help="also take over boards that have no account")

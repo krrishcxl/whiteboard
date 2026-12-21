@@ -72,7 +72,13 @@ async def whiteboard_ws(
     # Listen before replaying, so nothing saved in between is missed
     queue = pubsub.subscribe(wb_id)
     try:
-        await _serve(websocket, wb, user.id, user.username, conn_id, queue)
+        # Signed out or turned off since the check above? That news would have been missed
+        async with _open_db() as db:
+            db.row_factory = aiosqlite.Row
+            if not await user_for_token(token, db):
+                await websocket.close(code=_SIGN_IN, reason="sign in required")
+                return
+        await _serve(websocket, wb, user.id, user.username, conn_id, queue, token)
     except (WebSocketDisconnect, RuntimeError):
         pass
     finally:
@@ -80,7 +86,8 @@ async def whiteboard_ws(
 
 
 async def _serve(
-    websocket: WebSocket, wb: dict[str, Any], user_id: str, username: str, conn_id: str, queue: asyncio.Queue
+    websocket: WebSocket, wb: dict[str, Any], user_id: str, username: str, conn_id: str, queue: asyncio.Queue,
+    token: str,
 ) -> None:
     wb_id: str = wb["id"]
     since_seq = 0
@@ -143,6 +150,12 @@ async def _serve(
         while True:
             item = await queue.get()
             if item["type"] == ACCESS_CHANGED:
+                async with _open_db() as db:
+                    db.row_factory = aiosqlite.Row
+                    signed_in = await user_for_token(token, db)
+                if not signed_in:  # signed out everywhere, or turned off
+                    await websocket.close(code=_SIGN_IN, reason="sign in required")
+                    return
                 now = await _find_board(wb_id, user_id)
                 if not now:
                     await websocket.close(code=_NO_BOARD, reason="no longer shared")

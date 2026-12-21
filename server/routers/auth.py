@@ -31,7 +31,7 @@ async def _describe(user: User, db: aiosqlite.Connection) -> UserOut:
         issuers = {row["issuer"] async for row in cur}
     return UserOut(
         id=user.id, username=user.username, has_password=user.has_password,
-        linked=[p.id for p in oidc.PROVIDERS.values() if p.issuer in issuers],
+        linked=[p.id for p in oidc.PROVIDERS.values() if p.issuer in issuers], is_admin=user.is_admin,
     )
 
 
@@ -166,6 +166,8 @@ async def oauth_callback(
             return _back_to_app(board, auth="taken")
         return _back_to_app(board, auth="linked")
 
+    if user and user.disabled:
+        return _back_to_app(board, auth="disabled")
     if not user:
         if not await auth.may_join(who, db):
             return _back_to_app(board, auth="not-invited")
