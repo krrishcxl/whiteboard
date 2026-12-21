@@ -77,8 +77,8 @@ async def whiteboard_ws(
         await websocket.close(code=_SIGN_IN, reason="sign in required")
         return
     wb = await _find_board(id_or_slug, user.id)
-    if not wb:
-        await websocket.close(code=_NO_BOARD, reason="whiteboard not found")
+    if not wb:  # or turned off just now
+        await _close_gone(websocket, token)
         return
 
     wb_id: str = wb["id"]
@@ -101,9 +101,7 @@ async def whiteboard_ws(
         if not fresh:
             await _close_gone(websocket, token)
             return
-        if (fresh["role"], fresh["can_use_agent"]) != (wb["role"], wb["can_use_agent"]):
-            await queue.put({"type": ACCESS_CHANGED})  # tells the page, in turn, what it may do now
-        await _serve(websocket, wb, user.id, user.username, conn_id, queue, token)
+        await _serve(websocket, fresh, user.id, user.username, conn_id, queue, token)
     except (WebSocketDisconnect, RuntimeError):
         pass
     finally:
@@ -115,11 +113,13 @@ async def _serve(
     token: str,
 ) -> None:
     wb_id: str = wb["id"]
-    since_seq = 0
+    since_seq, thought = 0, None
     try:
         msg = await asyncio.wait_for(websocket.receive_json(), timeout=10.0)
         if isinstance(msg, dict) and msg.get("type") == "subscribe":
             since_seq = int(msg.get("since_seq", 0))
+            if "role" in msg:  # what the page believes it may do
+                thought = (msg.get("role"), bool(msg.get("can_use_agent")))
     except (asyncio.TimeoutError, ValueError, TypeError):
         pass
 
@@ -140,6 +140,9 @@ async def _serve(
                 "payload": json.loads(ev["payload"]),
             },
         })
+    # The page asked what it may do a moment ago; if that has changed since, say so
+    if thought is not None and thought != (wb["role"], wb["can_use_agent"]):
+        await websocket.send_json({"type": "access", "role": wb["role"], "can_use_agent": wb["can_use_agent"]})
 
     async def _save(raw: Any) -> None:
         try:

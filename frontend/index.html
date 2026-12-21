@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, interactive-widget=resizes-content">
   <title>Whiteboard AI</title>
-  <link rel="stylesheet" href="/static/style.css?v=11">
+  <link rel="stylesheet" href="/static/style.css?v=12">
 </head>
 <body data-chat="off">
 <div id="app">
@@ -68,6 +68,7 @@
       <button class="tbtn zoom" id="zoom-lbl" data-tip="Zoom to 100%" aria-label="Zoom to 100%">100%</button>
       <button class="tbtn zoom" id="btn-zoom-in" data-tip="Zoom in" aria-label="Zoom in"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14M12 5v14"/></svg></button>
       <button class="tbtn" id="btn-fit" data-tip="Fit drawing" aria-label="Fit drawing"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5"/></svg></button>
+      <button class="tbtn" id="btn-grid" data-tip="Grid" data-key="G" aria-label="Grid" aria-pressed="false"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 4h16v16H4zM4 9.3h16M4 14.7h16M9.3 4v16M14.7 4v16"/></svg></button>
       <button class="tbtn" id="btn-talk" data-tip="All comments" aria-label="All comments" aria-expanded="false" aria-controls="talk"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5h16v11H10l-4 4v-4H4z"/><path d="M8 9h8M8 12h5"/></svg><b id="talk-count" hidden></b></button>
       <button class="tbtn help" id="btn-keys" data-tip="Shortcuts" data-key="?" aria-label="Shortcuts">?</button>
     </div>
@@ -260,6 +261,7 @@
     <dt>Duplicate</dt><dd>Ctrl/⌘ + D</dd>
     <dt>Select all</dt><dd>Ctrl/⌘ + A</dd>
     <dt>Add to selection</dt><dd>Shift + click</dd>
+    <dt>Grid, and snap to it</dt><dd>G</dd>
     <dt>Square, circle, 45° line</dt><dd>Shift while drawing</dd>
     <dt>Draw from the centre</dt><dd>Alt/⌥ while drawing</dd>
     <dt>Keep proportions</dt><dd>Shift while resizing</dd>
@@ -271,6 +273,6 @@
   <div class="dlg-row"><button type="button" class="btn btn-primary" data-close>Close</button></div>
 </dialog>
 
-<script src="/static/app.js?v=11"></script>
+<script src="/static/app.js?v=12"></script>
 </body>
 </html>

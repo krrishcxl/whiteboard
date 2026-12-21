@@ -281,6 +281,7 @@ Press `?` on a board for this list. Use `Cmd` instead of `Ctrl` on a Mac.
 | `Ctrl+D` | Duplicate |
 | `Ctrl+A` | Select all |
 | `Shift+click` | Add to or remove from the selection |
+| `G` | Grid on or off. With it on, shapes, lines, text and moved or resized things snap to it; pen strokes stay free |
 | `Shift` while drawing | Square, circle, or a line at 45° steps (on touch screens: the **Square** setting in the style panel) |
 | `Alt`/`⌥` while drawing | Draw a shape from its centre |
 | `Shift` while resizing | Keep proportions |

@@ -40,7 +40,7 @@ const S = {
   opacity: 1.0, fill: 'transparent',
   lock: false,       // keep a shape or text tool on after using it
   drawing: false, panning: false, panStart: null,
-  pts: [], shapeStart: null, currentId: null, snap: false, mods: { shift: false, alt: false }, lastPt: null,
+  pts: [], shapeStart: null, currentId: null, grid: localStorage.getItem('wb_grid') === '1', snap: false, mods: { shift: false, alt: false }, lastPt: null,
   ws: null, wsReady: false,
   undoStack: [],   // [{type:'create'|'delete'|'move'|'change', ...}]
   redoStack: [],
@@ -326,7 +326,7 @@ function connectWS(boardId, again = false) {
 
   ws.onopen = () => {
     if (saves.timer) sendSaves()   // the server is back
-    ws.send(JSON.stringify({ type: 'subscribe', since_seq: S.lastSeq }))
+    ws.send(JSON.stringify({ type: 'subscribe', since_seq: S.lastSeq, role: S.role, can_use_agent: S.agent }))
     setDot('online')
     S.wsReady = true
     loadComments()
@@ -488,9 +488,30 @@ function renderBg() {
   let gs = 24 * S.cam.scale
   while (gs < 18) gs *= 2
   while (gs > 72) gs /= 2
+  const x0 = ((S.cam.x % gs) + gs) % gs, y0 = ((S.cam.y % gs) + gs) % gs
+  if (S.grid) {   // lines, every fourth a little darker
+    const big = gs * 4, bx = ((S.cam.x % big) + big) % big, by = ((S.cam.y % big) + big) % big
+    for (const [step, sx, sy, color] of [[gs, x0, y0, '#eceef2'], [big, bx, by, '#dcdfe5']]) {
+      bgCtx.fillStyle = color
+      for (let x = sx; x < w; x += step) bgCtx.fillRect(Math.round(x), 0, 1, h)
+      for (let y = sy; y < h; y += step) bgCtx.fillRect(0, Math.round(y), w, 1)
+    }
+    return
+  }
   bgCtx.fillStyle = '#d4d6dc'
-  for (let x = ((S.cam.x % gs) + gs) % gs; x < w; x += gs)
-    for (let y = ((S.cam.y % gs) + gs) % gs; y < h; y += gs) bgCtx.fillRect(x - 0.75, y - 0.75, 1.5, 1.5)
+  for (let x = x0; x < w; x += gs)
+    for (let y = y0; y < h; y += gs) bgCtx.fillRect(x - 0.75, y - 0.75, 1.5, 1.5)
+}
+
+// With the grid on, places snap to it
+const GRID = 24
+const snap = v => S.grid ? Math.round(v / GRID) * GRID : v
+
+function setGrid(on) {
+  S.grid = on
+  localStorage.setItem('wb_grid', on ? '1' : '0')
+  $('btn-grid').setAttribute('aria-pressed', on)
+  renderBg()
 }
 
 const liveEls = () => [...S.elements.values()].filter(el => !el.deleted)
@@ -814,7 +835,16 @@ function startResize(handle, from) {
 
 function moveResize(wx, wy, keepShape) {
   const { handle, from, box: g, orig } = S.resize
-  const dx = wx - from[0], dy = wy - from[1]
+  let dx = wx - from[0], dy = wy - from[1]
+  if (S.grid) {   // the corner, side or end being dragged lands on the grid
+    let px, py
+    if (HANDLES[handle]) [px, py] = [g.x + HANDLES[handle][0] * g.w, g.y + HANDLES[handle][1] * g.h]
+    else {
+      const d = orig.values().next().value.data
+      ;[px, py] = handle === 'start' ? [d.x, d.y] : [d.x + d.w, d.y + d.h]
+    }
+    dx = snap(px + dx) - px; dy = snap(py + dy) - py
+  }
   if (!HANDLES[handle]) {
     for (const [eid, { data: d }] of orig)
       setGeometry(eid, handle === 'start' ? { x: d.x + dx, y: d.y + dy, w: d.w - dx, h: d.h - dy } : { w: d.w + dx, h: d.h + dy })
@@ -957,7 +987,7 @@ overCvs.addEventListener('click', e => {
     if (S.tool === 'comment') { newComment([wx, wy]); return }
     const hit = hitTest(wx, wy, 2)
     if (hit?.type === 'text') openText(hit.data.x, hit.data.y, hit)
-    else openText(wx, wy - S.textSize)   // puts the first line at the pointer
+    else openText(snap(wx), snap(wy - S.textSize))   // puts the first line at the pointer
   } else if (S.tapped?.again) {
     const el = S.elements.get(S.tapped.eid)
     S.tapped = null
@@ -1073,7 +1103,7 @@ function onDown(e) {
 
   S.drawing   = true
   S.currentId = newId()
-  if (SHAPES.includes(S.tool)) { S.shapeStart = [wx, wy]; S.lastPt = [wx, wy]; S.mods = { shift: e.shiftKey, alt: e.altKey } }
+  if (SHAPES.includes(S.tool)) { S.shapeStart = [snap(wx), snap(wy)]; S.lastPt = [wx, wy]; S.mods = { shift: e.shiftKey, alt: e.altKey } }
   else S.pts = [[wx, wy]]
 }
 
@@ -1092,7 +1122,8 @@ function downSelect(e, wx, wy) {
   if (hit || inFrame && !e.shiftKey) {
     if (hit && !had) { if (!e.shiftKey) S.selected.clear(); S.selected.add(eid) }
     S.selectDrag = {
-      ids: selectedLive(), lastWx: wx, lastWy: wy, totalDx: 0, totalDy: 0, moving: false,
+      ids: selectedLive(), lastWx: wx, lastWy: wy, totalDx: 0, totalDy: 0, rawDx: 0, rawDy: 0, moving: false,
+      box: (b => b.length ? unionBox(b) : null)(selectedLive().map(eid => geomBox(S.elements.get(eid))).filter(Boolean)),
       narrow: !e.shiftKey && (had || !hit) ? eid ?? '' : null,   // a click without a drag selects just this
     }
   } else {
@@ -1123,7 +1154,7 @@ function inProgress(tool, wx, wy) {
 // Shift, or the snap setting: squares, circles, and lines at 45° steps. Alt: from the centre out
 const DIRECTIONS = [[1, 0], [1, 1], [0, 1], [-1, 1], [-1, 0], [-1, -1], [0, -1], [1, -1]]
 function shapeBox(tool, [x, y], wx, wy) {
-  let dx = wx - x, dy = wy - y
+  let dx = snap(wx) - x, dy = snap(wy) - y
   if (S.snap || S.mods.shift) {
     if (tool === 'rect' || tool === 'ellipse') {
       const d = Math.max(Math.abs(dx), Math.abs(dy))
@@ -1173,8 +1204,14 @@ function onMove(e) {
     const drag = S.selectDrag
     drag.moving ||= ptr.active.moved >= (e.pointerType === 'touch' ? 6 : 3)   // ignore a shaky click
     if (!drag.moving) return
-    const dx = wx - drag.lastWx, dy = wy - drag.lastWy
+    let dx = wx - drag.lastWx, dy = wy - drag.lastWy
     drag.lastWx = wx; drag.lastWy = wy
+    if (S.grid && drag.box) {   // the selection's top left corner lands on the grid
+      drag.rawDx += dx; drag.rawDy += dy
+      dx = snap(drag.box.x + drag.rawDx) - drag.box.x - drag.totalDx
+      dy = snap(drag.box.y + drag.rawDy) - drag.box.y - drag.totalDy
+      if (!dx && !dy) return
+    }
     drag.totalDx += dx; drag.totalDy += dy
     applyMoveLocally(drag.ids, dx, dy)
     renderAll(); drawSelectionOverlay()
@@ -2601,6 +2638,8 @@ function refFromLink(text) {
 }
 
 function initSnap() {
+  $('btn-grid').setAttribute('aria-pressed', S.grid)
+  $('btn-grid').addEventListener('click', () => setGrid(!S.grid))
   $('snap-check').addEventListener('change', () => { S.snap = $('snap-check').checked; syncUI() })
 }
 
@@ -2882,6 +2921,7 @@ document.addEventListener('keydown', e => {
   if (e.key === '[') { arrange(false); return }
   if (e.key.toLowerCase() === 'i' && canEdit()) { $('image-in').click(); return }
   if (e.key === '?') { $('keys').showModal(); return }
+  if (e.key.toLowerCase() === 'g') { setGrid(!S.grid); return }
   const t = TOOL_KEYS[e.key.toLowerCase()]
   if (t) { e.preventDefault(); selectTool(t) }   // or the letter would land in a text box
 })
