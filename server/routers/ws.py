@@ -35,6 +35,27 @@ async def _find_board(ref: str, user_id: str) -> Optional[dict[str, Any]]:
             return None
 
 
+async def _signed_out(websocket: WebSocket, token: str) -> bool:
+    """Close the connection if this session has ended (signed out everywhere, or turned off)."""
+    async with _open_db() as db:
+        db.row_factory = aiosqlite.Row
+        if await user_for_token(token, db):
+            return False
+    await websocket.close(code=_SIGN_IN, reason="sign in required")
+    return True
+
+
+async def _close_gone(websocket: WebSocket, token: str) -> None:
+    """The board is out of reach: say whether signing in again would help."""
+    async with _open_db() as db:
+        db.row_factory = aiosqlite.Row
+        signed_in = await user_for_token(token, db)
+    if signed_in:
+        await websocket.close(code=_NO_BOARD, reason="no longer shared")
+    else:  # signed out everywhere, or turned off
+        await websocket.close(code=_SIGN_IN, reason="sign in required")
+
+
 @router.websocket("/whiteboards/{id_or_slug}/ws")
 async def whiteboard_ws(
     websocket: WebSocket,
@@ -72,12 +93,15 @@ async def whiteboard_ws(
     # Listen before replaying, so nothing saved in between is missed
     queue = pubsub.subscribe(wb_id)
     try:
-        # Signed out or turned off since the check above? That news would have been missed
-        async with _open_db() as db:
-            db.row_factory = aiosqlite.Row
-            if not await user_for_token(token, db):
-                await websocket.close(code=_SIGN_IN, reason="sign in required")
-                return
+        # Signed out, turned off, or the board deleted or unshared since the checks above?
+        # That news came before we listened, so look again
+        if await _signed_out(websocket, token):
+            return
+        fresh = await _find_board(wb_id, user.id)
+        if not fresh:
+            await _close_gone(websocket, token)
+            return
+        wb = fresh  # the role it starts with, too
         await _serve(websocket, wb, user.id, user.username, conn_id, queue, token)
     except (WebSocketDisconnect, RuntimeError):
         pass
@@ -150,15 +174,11 @@ async def _serve(
         while True:
             item = await queue.get()
             if item["type"] == ACCESS_CHANGED:
-                async with _open_db() as db:
-                    db.row_factory = aiosqlite.Row
-                    signed_in = await user_for_token(token, db)
-                if not signed_in:  # signed out everywhere, or turned off
-                    await websocket.close(code=_SIGN_IN, reason="sign in required")
+                if await _signed_out(websocket, token):
                     return
                 now = await _find_board(wb_id, user_id)
                 if not now:
-                    await websocket.close(code=_NO_BOARD, reason="no longer shared")
+                    await _close_gone(websocket, token)
                     return
                 if access != (now["role"], now["can_use_agent"]):
                     access = now["role"], now["can_use_agent"]

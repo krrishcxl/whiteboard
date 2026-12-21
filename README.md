@@ -310,6 +310,8 @@ It uses the model in `WB_MODEL` (default `gpt-4o`) and the matching API key from
 
 To rename a board you own, click its name in the top bar or the pencil on its card. Links keep working after a rename.
 
+To delete a board you own, click the bin on its card, or **Delete board** in **Share**. It is gone for everyone, including anyone who has it open. A site admin can restore it.
+
 The address of an open board is `/#<slug>`, so you can bookmark it or go back to it with the browser's Back button.
 
 ---

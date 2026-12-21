@@ -633,6 +633,11 @@ a.adm-name:hover { text-decoration: underline; }
 .card-edit { flex-shrink: 0; width: 30px; height: 30px; padding: 7px; border: none; border-radius: var(--radius); background: none; color: var(--text-muted); cursor: pointer; }
 .card-edit:hover { background: var(--bg); color: var(--text); }
 .card-edit svg { display: block; width: 16px; height: 16px; }
+.card-del:hover { color: #c62828; }
+.card-ask { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 4px 12px 10px; font-size: 13px; }
+.card-ask p { flex-basis: 100%; margin: 0 0 2px; }
+.btn-danger, .btn-danger:hover { border-color: #c62828; color: #c62828; }
+#share-delete { margin-right: auto; }
 .card-meta { padding: 0 12px 12px; color: var(--text-muted); font-size: 12px; }
 .title-edit { min-width: 0; padding: 4px 6px; font-size: 14px; background: var(--panel); color: var(--text); user-select: text; -webkit-user-select: text; }
 
@@ -718,6 +723,7 @@ a.adm-name:hover { text-decoration: underline; }
   #home-list { grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 12px; }
   .card-pic  { height: 110px; }
   .card-edit { width: 40px; height: 40px; padding: 12px; }
+  .card-ask .btn { min-height: 40px; padding: 0 16px; }
   .board-title { max-width: 32vw; }
 
   #chat {

@@ -2544,6 +2544,36 @@ function boardCard(wb) {
   const meta = make('p', 'card-meta', `${timeAgo(wb.updated_at)} · ${who}`)
   const card = make('li', 'card')
   card.append(picture, row, meta)
+
+  if (mine) {
+    const del = make('button', 'card-edit card-del')
+    del.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13"/></svg>'
+    del.title = 'Delete'; del.setAttribute('aria-label', `Delete ${wb.title}`)
+    del.addEventListener('click', () => {
+      if (card.querySelector('.card-ask')) return
+      const ask = make('div', 'card-ask')
+      const button = (text, run) => { const b = make('button', 'btn btn-sm', text); b.type = 'button'; b.addEventListener('click', run); return b }
+      const yes = button('Delete', async () => {
+        yes.disabled = true
+        $('home-err').textContent = ''
+        try {
+          await apiFetch('DELETE', `/whiteboards/${wb.id}`)
+          if (wb.id === S.boardId) leaveBoard('')
+          loadHome()
+        } catch (e) {
+          yes.disabled = false
+          $('home-err').textContent = 'Not deleted: ' + (e.status ? e.message : 'the server cannot be reached.')
+        }
+      })
+      yes.classList.add('btn-danger')
+      const no = button('Cancel', () => { ask.remove(); meta.hidden = false; del.focus() })
+      ask.append(make('p', '', 'Delete this board for everyone?'), yes, no)
+      meta.hidden = true
+      card.append(ask)
+      no.focus()
+    })
+    row.append(del)
+  }
   return card
 }
 
@@ -2681,8 +2711,22 @@ async function loadPeople() {
 function initShare() {
   $('btn-share').addEventListener('click', () => {
     $('share-err').textContent = ''; $('share-copy').textContent = 'Copy link'
+    $('share-delete').classList.remove('sure'); $('share-delete').textContent = 'Delete board'
     $('share-people').replaceChildren(); $('share-add').reset()
     showShare(); $('share').showModal(); loadPeople()
+  })
+  $('share-delete').addEventListener('click', async () => {
+    const b = $('share-delete'), boardId = S.boardId, title = S.boardTitle
+    if (!b.classList.contains('sure')) { b.classList.add('sure'); b.textContent = 'Delete for everyone?'; return }
+    b.disabled = true; $('share-err').textContent = ''
+    try {
+      await apiFetch('DELETE', `/whiteboards/${boardId}`)
+      $('share').close()
+      if (S.boardId === boardId) leaveBoard(`“${title}” was deleted.`)
+    } catch (e) {
+      $('share-err').textContent = 'Not deleted: ' + (e.status ? e.message : 'the server cannot be reached.')
+    }
+    b.disabled = false
   })
   $('share-add').addEventListener('submit', e => {
     e.preventDefault()
