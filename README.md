@@ -206,6 +206,23 @@ Caddy gets and renews the https certificate; ports 80 and 443 must be open. To s
 
 **Backups:** the server copies the database daily and keeps 14 copies. They are on the same disk, so copy them elsewhere too. To make one now: `python -m server.admin backup`. To restore, stop the server, replace the database file with a copy, delete any `-wal` and `-shm` files beside it, and start again.
 
+**Continuous backup to S3:** [Litestream](https://litestream.io) sends every change to an S3 bucket within 10 seconds, and keeps 7 days in which you can restore to any point. To turn it on, make a private bucket, let the server write to it (on AWS, a role on the server with `s3:ListBucket`, `s3:GetObject`, `s3:PutObject` and `s3:DeleteObject` on that bucket), add to `.env`:
+
+```
+COMPOSE_PROFILES=backup
+LITESTREAM_BUCKET=my-board-backups
+AWS_REGION=us-east-1
+```
+
+and run `docker compose up -d`. `docker compose logs litestream` shows what it sends. To restore:
+
+```
+docker compose stop app litestream
+docker compose run --rm litestream restore -o /data/restored.db s3://my-board-backups/whiteboard
+```
+
+Add `-timestamp 2026-01-31T09:00:00Z` for an earlier moment. Then, in the `board-data` volume, move `whiteboard.db` and its `-wal` and `-shm` files aside, rename `restored.db` to `whiteboard.db`, and `docker compose up -d`.
+
 ---
 
 ## Browser UI
