@@ -9,3 +9,6 @@ __pycache__
 
 # Server-specific Caddy settings
 caddy/*.caddy
+
+# Test runs: logs, screenshots and downloads
+tests/output/

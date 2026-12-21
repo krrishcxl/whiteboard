@@ -181,6 +181,15 @@ Links point to `https://DOMAIN`, or to `PUBLIC_URL` if set. A failed email is lo
 
 ---
 
+## Tests
+
+```bash
+python tests/run.py              # everything, about 5 minutes
+python tests/run.py admin mail   # some sets
+```
+
+Each set starts the app with a fresh database and drives a headless Chrome, so Chrome must be installed (or set `CHROME` to its path). Tests never read `.env`. Logs and screenshots go to `tests/output/`. The same tests run on GitHub for every push.
+
 ## Production
 
 On a server with Docker, and a domain name pointing at it:

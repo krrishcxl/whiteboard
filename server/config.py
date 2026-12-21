@@ -4,8 +4,9 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 
-# Walk up from this file to find a .env (works from any cwd)
-load_dotenv(Path(__file__).parent.parent / ".env")
+# Walk up from this file to find a .env (works from any cwd). Tests set WB_SKIP_DOTENV to stay clear of it
+if not os.getenv("WB_SKIP_DOTENV"):
+    load_dotenv(Path(__file__).parent.parent / ".env")
 
 
 def _flag(name: str) -> bool:
