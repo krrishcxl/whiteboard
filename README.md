@@ -67,6 +67,10 @@ whiteboard_ai/
 │   └── app.js
 ├── cli/                     # AI drawing CLI
 │   └── draw.py
+├── tools/
+│   ├── deploy.sh            # deploy main to the server and check it
+│   └── scan_secrets.py      # look for secrets in staged changes before committing
+├── CLAUDE.md                # rules and how-tos for Claude Code sessions
 ├── SPEC.md                  # Full technical specification
 ├── requirements.txt
 ├── .env.example
