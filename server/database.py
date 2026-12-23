@@ -36,7 +36,27 @@ CREATE TABLE IF NOT EXISTS users (
     created_at     TEXT NOT NULL,
     is_admin       INTEGER NOT NULL DEFAULT 0,  -- may manage every account and board
     disabled_at    TEXT,                        -- turned off by an admin: cannot sign in
-    can_use_ai     INTEGER NOT NULL DEFAULT 0   -- may use the AI chat, where a board also allows it
+    can_use_ai     INTEGER NOT NULL DEFAULT 0,  -- may use the AI chat, where a board also allows it
+    plan           TEXT NOT NULL DEFAULT 'free',  -- free, pro or team: see plans.py
+    plan_until     TEXT,                        -- when a paid plan ends; none for no end
+    plan_seats     INTEGER NOT NULL DEFAULT 1,  -- editors paid for, on the team plan
+    stripe_customer      TEXT,                  -- who this account is at Stripe
+    stripe_subscription  TEXT                   -- the Stripe subscription behind the plan, if any
+);
+
+-- AI chats and tokens each account used, by calendar month (UTC)
+CREATE TABLE IF NOT EXISTS ai_usage (
+    user_id  TEXT NOT NULL,
+    month    TEXT NOT NULL,  -- 2026-12
+    chats    INTEGER NOT NULL DEFAULT 0,
+    tokens   INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (user_id, month)
+);
+
+-- Stripe notifications already handled, since Stripe may send one more than once
+CREATE TABLE IF NOT EXISTS stripe_events (
+    id           TEXT PRIMARY KEY,
+    received_at  TEXT NOT NULL
 );
 
 -- Emails sent to say a board was shared, so nobody gets a flood of them
@@ -158,6 +178,11 @@ async def init_db() -> None:
         if "can_use_ai" not in columns:  # made before admins chose who may use the AI: everyone keeps it
             await db.execute("ALTER TABLE users ADD COLUMN can_use_ai INTEGER NOT NULL DEFAULT 0")
             await db.execute("UPDATE users SET can_use_ai = 1")
+        if "plan" not in columns:  # made before plans: everyone starts on Free
+            for col in ("plan TEXT NOT NULL DEFAULT 'free'", "plan_until TEXT", "plan_seats INTEGER NOT NULL DEFAULT 1",
+                        "stripe_customer TEXT", "stripe_subscription TEXT"):
+                await db.execute(f"ALTER TABLE users ADD COLUMN {col}")
+        await db.execute("CREATE INDEX IF NOT EXISTS idx_users_stripe ON users(stripe_customer)")
         await db.commit()
 
 

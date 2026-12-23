@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, interactive-widget=resizes-content">
   <title>Whiteboard AI</title>
-  <link rel="stylesheet" href="/static/style.css?v=12">
+  <link rel="stylesheet" href="/static/style.css?v=13">
 </head>
 <body data-chat="off">
 <div id="app">
@@ -134,6 +134,7 @@
       </button>
     </div>
     <div id="chat-log" role="log" tabindex="0" aria-label="Conversation"></div>
+    <p id="chat-quota" role="status" hidden><span id="chat-quota-text"></span> <button type="button" class="link-btn" id="chat-upgrade" hidden>Upgrade</button></p>
     <form id="chat-form">
       <textarea id="chat-in" rows="1" maxlength="4000" aria-label="Message"
         placeholder="Describe what to draw or change…"></textarea>
@@ -201,6 +202,12 @@
     <h2 id="account-title">Account</h2>
     <p class="modal-sub">Signed in as <b id="account-name"></b></p>
     <div id="account-providers"></div>
+    <section id="account-plan" aria-label="Plan" hidden>
+      <p class="plan-line"><b id="plan-name"></b> <span id="plan-until"></span></p>
+      <p id="plan-usage" class="modal-sub"></p>
+      <div id="plan-upgrade"></div>
+      <a id="plan-manage" class="btn btn-block" target="_blank" rel="noopener" hidden>Manage subscription</a>
+    </section>
     <fieldset id="account-password">
     <label>Current password <input id="account-old" class="modal-in" type="password" autocomplete="current-password" required></label>
     <label>New password <input id="account-new" class="modal-in" type="password" autocomplete="new-password" minlength="10" required></label>
@@ -273,6 +280,6 @@
   <div class="dlg-row"><button type="button" class="btn btn-primary" data-close>Close</button></div>
 </dialog>
 
-<script src="/static/app.js?v=12"></script>
+<script src="/static/app.js?v=13"></script>
 </body>
 </html>

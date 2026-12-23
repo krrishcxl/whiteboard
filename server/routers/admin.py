@@ -11,6 +11,7 @@ from ..database import get_db
 from ..db_helpers import log_admin
 from ..errors import bad_request, not_found
 from ..models import AdminBoardOut, AdminBoardUpdate, AdminLogOut, AdminPage, AdminUserOut, AdminUserUpdate
+from ..plans import current_plan
 from ..pubsub import ACCESS_CHANGED, pubsub
 
 router = APIRouter(prefix="/admin", tags=["admin"])
@@ -32,6 +33,7 @@ def _page(data: list[Any], total: int, page: int, per_page: int) -> AdminPage:
 
 _USER_COLUMNS = (
     "u.id, u.username, u.created_at, u.is_admin, u.disabled_at, u.can_use_ai, u.password_hash != '' AS has_password,"
+    " u.plan, u.plan_until, (SELECT chats FROM ai_usage a WHERE a.user_id = u.id AND a.month = strftime('%Y-%m', 'now')) AS ai_chats,"
     " (SELECT COUNT(*) FROM whiteboards w WHERE w.owner_id = u.id AND w.deleted_at IS NULL) AS boards,"
     " (SELECT group_concat(email, ' ') FROM identities i WHERE i.user_id = u.id AND email IS NOT NULL) AS emails"
 )
@@ -42,6 +44,8 @@ def _user_out(r: aiosqlite.Row) -> AdminUserOut:
         id=r["id"], username=r["username"], emails=sorted(set((r["emails"] or "").split())),
         has_password=bool(r["has_password"]), is_admin=bool(r["is_admin"]), disabled=bool(r["disabled_at"]),
         can_use_ai=bool(r["can_use_ai"]), created_at=r["created_at"], boards=r["boards"],
+        plan=(plan := current_plan(r["plan"], r["plan_until"])), plan_until=r["plan_until"] if plan != "free" else None,
+        ai_chats=r["ai_chats"] or 0,
     )
 
 
@@ -122,6 +126,19 @@ async def update_user(
     if body.can_use_ai is not None and body.can_use_ai != bool(row["can_use_ai"]):
         await db.execute("UPDATE users SET can_use_ai = ? WHERE id = ?", (int(body.can_use_ai), user_id))
         await log("user.ai_on" if body.can_use_ai else "user.ai_off")
+    if body.plan is not None:
+        until = None
+        if body.plan != "free" and body.plan_until:
+            try:  # to the end of that day
+                until = datetime.fromisoformat(body.plan_until[:10]).replace(hour=23, minute=59, tzinfo=timezone.utc).isoformat()
+            except ValueError:
+                raise bad_request("plan_until must be a date, such as 2027-06-30.")
+        # A plan set here replaces any Stripe subscription's hold on the account until Stripe next reports it
+        await db.execute(
+            "UPDATE users SET plan = ?, plan_until = ?, stripe_subscription = NULL WHERE id = ?", (body.plan, until, user_id)
+        )
+        await log_admin(db, admin.id, admin.username, "user.plan", "user", user_id, row["username"],
+                        f"{body.plan} until {until[:10]}" if until else body.plan)
     await db.commit()
     await pubsub.publish_all({"type": ACCESS_CHANGED})  # open boards recheck what this person may do
     return _user_out(await _user(user_id, db))

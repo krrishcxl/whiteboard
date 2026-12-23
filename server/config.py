@@ -48,6 +48,20 @@ AI_ENABLED: bool = _flag("AI_ENABLED")
 AI_MODEL: str = os.getenv("WB_MODEL", "gpt-4o")
 MAX_EVENTS_PER_BATCH: int = 500
 
+# Paid plans through Stripe. Without STRIPE_WEBHOOK_SECRET nobody can upgrade, and everyone is on Free
+STRIPE_WEBHOOK_SECRET: str = os.getenv("STRIPE_WEBHOOK_SECRET", "").strip()  # whsec_..., checks notifications came from Stripe
+STRIPE_SECRET_KEY: str = os.getenv("STRIPE_SECRET_KEY", "").strip()  # reads subscriptions; a restricted key with Subscriptions: read
+STRIPE_PRO_PRODUCT: str = os.getenv("STRIPE_PRO_PRODUCT", "").strip()  # prod_...
+STRIPE_TEAM_PRODUCT: str = os.getenv("STRIPE_TEAM_PRODUCT", "").strip()
+# Payment links people upgrade through, and the page where they manage a subscription
+STRIPE_LINKS: dict[str, str] = {k: v for k, v in {
+    "pro_monthly": os.getenv("STRIPE_LINK_PRO_MONTHLY", "").strip(),
+    "pro_yearly": os.getenv("STRIPE_LINK_PRO_YEARLY", "").strip(),
+    "team_monthly": os.getenv("STRIPE_LINK_TEAM_MONTHLY", "").strip(),
+    "team_yearly": os.getenv("STRIPE_LINK_TEAM_YEARLY", "").strip(),
+}.items() if v}
+STRIPE_PORTAL_URL: str = os.getenv("STRIPE_PORTAL_URL", "").strip()
+
 # Email, for telling people a board was shared with them. Off unless MAIL_BACKEND is set
 MAIL_BACKEND: str = os.getenv("MAIL_BACKEND", "").strip().lower()  # "ses" or "smtp"
 MAIL_FROM: str = os.getenv("MAIL_FROM", "").strip()  # e.g. Drawl <noreply@drawl.app>

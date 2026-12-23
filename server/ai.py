@@ -12,6 +12,7 @@ import uuid
 from typing import Any, Optional, Sequence
 
 from .config import AI_MODEL
+from .plans import CHARS_PER_TOKEN
 from .models import ChatTurn, EventIn, EventType
 
 _TIMEOUT = 180
@@ -63,9 +64,10 @@ RULES
 class AIError(Exception):
     """A failure whose message is safe to show to the user."""
 
-    def __init__(self, message: str, status: int = 502) -> None:
+    def __init__(self, message: str, status: int = 502, used: Optional[tuple[int, int]] = None) -> None:
         super().__init__(message)
         self.status = status
+        self.used = used  # tokens in and out, when the model answered before it failed
 
 
 # ---------- Prompt ----------
@@ -87,9 +89,32 @@ def build_prompt(
     elements: dict[str, dict[str, Any]],
     viewport: Optional[dict[str, float]],
     history: Sequence[ChatTurn] = (),
+    max_tokens: Optional[int] = None,
 ) -> str:
+    """The message for the model. With max_tokens, older elements and chat are left out until it fits."""
     live = [el for el in elements.values() if not el["deleted"]]
-    shown = live[-_MAX_CONTEXT_ELEMENTS:]
+    count = min(len(live), _MAX_CONTEXT_ELEMENTS)
+    history = list(history)
+    text = _compose(prompt, live, count, viewport, history)
+    if max_tokens is None:
+        return text
+    budget = max_tokens * CHARS_PER_TOKEN - len(_SYSTEM)
+    while len(text) > budget and (history or count):
+        if len(history) > 2:
+            history = history[-2:]       # the last exchange resolves "it" and "bigger"
+        elif count:
+            count = count // 2           # then the oldest elements
+        else:
+            history = []
+        text = _compose(prompt, live, count, viewport, history)
+    return text[: max(0, int(budget))] if len(text) > budget else text
+
+
+def _compose(
+    prompt: str, live: list[dict[str, Any]], count: int,
+    viewport: Optional[dict[str, float]], history: Sequence[ChatTurn],
+) -> str:
+    shown = live[len(live) - count:] if count else []
     view = viewport or {"x": 0, "y": 0, "w": 900, "h": 600}
     lines = [
         "Visible area: " + json.dumps({k: round(v) for k, v in view.items()}),
@@ -110,7 +135,10 @@ def build_prompt(
 
 # ---------- Providers ----------
 
-async def _ask_openai(user: str) -> str:
+_TOO_LARGE = "The drawing was too large to finish. Try a simpler prompt, or ask for it in parts."
+
+
+async def _ask_openai(user: str, max_out: int) -> tuple[str, tuple[int, int]]:
     from openai import AsyncOpenAI
 
     async with AsyncOpenAI(timeout=_TIMEOUT) as client:
@@ -118,33 +146,36 @@ async def _ask_openai(user: str) -> str:
             model=AI_MODEL,
             messages=[{"role": "system", "content": _SYSTEM}, {"role": "user", "content": user}],
             response_format={"type": "json_object"},
+            max_completion_tokens=max_out,
         )
+    used = (res.usage.prompt_tokens, res.usage.completion_tokens) if res.usage else (0, 0)
     if res.choices[0].finish_reason == "length":
-        raise AIError("The drawing was too large to finish. Try a simpler prompt.")
-    return res.choices[0].message.content or ""
+        raise AIError(_TOO_LARGE, used=used)
+    return res.choices[0].message.content or "", used
 
 
-async def _ask_anthropic(user: str) -> str:
+async def _ask_anthropic(user: str, max_out: int) -> tuple[str, tuple[int, int]]:
     from anthropic import AsyncAnthropic
 
     async with AsyncAnthropic(timeout=_TIMEOUT) as client:
         async with client.messages.stream(
             model=AI_MODEL,
-            max_tokens=32000,
+            max_tokens=max_out,
             system=_SYSTEM,
             messages=[{"role": "user", "content": user}],
         ) as stream:
             res = await stream.get_final_message()
+    used = (res.usage.input_tokens, res.usage.output_tokens)
     if res.stop_reason == "max_tokens":
-        raise AIError("The drawing was too large to finish. Try a simpler prompt.")
-    return "".join(b.text for b in res.content if b.type == "text")
+        raise AIError(_TOO_LARGE, used=used)
+    return "".join(b.text for b in res.content if b.type == "text"), used
 
 
-async def generate(user: str) -> tuple[str, list[Any]]:
-    """Ask the configured model; return (message, raw events)."""
+async def generate(user: str, max_out: int = 32000) -> tuple[str, list[Any], tuple[int, int]]:
+    """Ask the configured model; return (message, raw events, (tokens in, tokens out))."""
     ask = _ask_anthropic if AI_MODEL.startswith("claude-") else _ask_openai
     try:
-        text = await ask(user)
+        text, used = await ask(user, max_out)
     except AIError:
         raise
     except Exception as exc:
@@ -165,10 +196,10 @@ async def generate(user: str) -> tuple[str, list[Any]]:
     try:
         out = json.loads(text)
     except ValueError:
-        raise AIError("The AI returned an unreadable answer. Try again.")
+        raise AIError("The AI returned an unreadable answer. Try again.", used=used)
     if not isinstance(out, dict) or not isinstance(out.get("events", []), list):
-        raise AIError("The AI returned an unreadable answer. Try again.")
-    return str(out.get("message") or "")[:2000], out.get("events", [])
+        raise AIError("The AI returned an unreadable answer. Try again.", used=used)
+    return str(out.get("message") or "")[:2000], out.get("events", []), used
 
 
 # ---------- Validation ----------

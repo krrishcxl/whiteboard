@@ -9,7 +9,7 @@ import server.main as M, server.routers.draw as D, aiosqlite
 from server.auth import create_user
 def ok(n,c,i=""): print("PASS" if c else "FAIL",n,"" if c else i)
 plan={}; seen={}
-async def fake(prompt): seen["p"]=str(prompt); return "ok",plan["e"]
+async def fake(prompt,max_out=0): seen["p"]=str(prompt); return "ok",plan["e"],(10,10)
 D.generate=fake
 with TestClient(M.app) as t:
     async def mk():
@@ -35,7 +35,7 @@ with TestClient(M.app) as t:
     E=els(); plan["e"]=[{"type":"element.delete","payload":{"element_ids":list(E)}}]; r=draw("edna").json()
     ok("agent deletes only the asker's work",[e["created_by"] for e in els().values()]==[ids["owner"]] and len(r["changes"])==1 and "keep" in seen["p"],r)
     draw("owner"); ok("owner's agent deletes all",not els())
-    async def revoke(prompt): k=sqlite3.connect(d+"/a.db"); k.execute("UPDATE members SET can_use_agent=0"); k.commit(); k.close(); return "ok",[cr("z")]
+    async def revoke(prompt,max_out=0): k=sqlite3.connect(d+"/a.db"); k.execute("UPDATE members SET can_use_agent=0"); k.commit(); k.close(); return "ok",[cr("z")],(10,10)
     D.generate=revoke; mem("edna","editor",True); ok("access lost while it works",draw("edna").status_code==403 and not els())
     k=sqlite3.connect(d+"/a.db"); k.execute("UPDATE users SET can_use_ai=0 WHERE username='edna'"); k.commit(); k.close(); mem("edna","editor",True)
     r=draw("edna"); ok("site refusal says who",r.status_code==403 and "site admin" in r.text,r.text)

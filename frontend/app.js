@@ -123,6 +123,69 @@ function setUser(user) {
   $('btn-account').hidden = false
   $('btn-account').textContent = user.username[0].toUpperCase()
   $('btn-account').title = 'Signed in as ' + user.username
+  loadBilling()
+}
+
+// ─── Plan ─────────────────────────────────────────────────────────────────────
+// What the account's plan allows, shown in the account dialog and under the chat.
+// Prices match the Stripe prices the payment links use.
+const PLAN_NAMES = { free: 'Free', pro: 'Pro', team: 'Team' }
+const PLAN_OFFERS = [
+  ['pro_yearly', 'Pro · $48 a year'], ['pro_monthly', 'Pro · $5 a month'],
+  ['team_yearly', 'Team · $84 per editor a year'], ['team_monthly', 'Team · $9 per editor a month'],
+]
+
+async function loadBilling() {
+  try { S.billing = await apiFetch('GET', '/billing') } catch { return }
+  renderQuota(); renderPlan()
+}
+
+function setUsage(usage) {
+  if (!S.billing) return
+  S.billing.usage = usage
+  renderQuota(); renderPlan()
+}
+
+function renderQuota() {
+  const b = S.billing, q = $('chat-quota')
+  q.hidden = !b || !CHAT_ON || b.usage.unlimited
+  if (q.hidden) return
+  const u = b.usage, left = Math.max(0, u.chat_limit - u.chats), out = !left || u.tokens >= u.token_limit
+  $('chat-quota-text').textContent = out ? 'No AI chats left this month.'
+    : `${left} of ${u.chat_limit} AI chats left this month.`
+  q.classList.toggle('low', out || left <= 5)
+  $('chat-upgrade').hidden = b.plan === 'team' || !Object.keys(b.links).length
+}
+
+function renderPlan() {
+  const b = S.billing
+  $('account-plan').hidden = !b
+  if (!b) return
+  const u = b.usage, paid = b.plan !== 'free'
+  $('plan-name').textContent = PLAN_NAMES[b.plan] + ' plan'
+  $('plan-until').textContent = paid && b.plan_until ? `· renews or ends ${new Date(b.plan_until).toLocaleDateString()}` : ''
+  $('plan-usage').textContent = u.unlimited ? 'AI chats: no limit for site admins.'
+    : `${u.chats} of ${u.chat_limit} AI chats used this month, and ${Math.min(100, Math.round(100 * u.tokens / u.token_limit))}% of the token allowance.`
+  const offers = PLAN_OFFERS.filter(([k]) => b.links[k] && b.plan !== 'team' && !(b.plan === 'pro' && k.startsWith('pro')))
+  $('plan-upgrade').replaceChildren(...(offers.length ? [make('p', 'modal-sub', 'Upgrade for more AI chats and storage:')] : []),
+    ...offers.map(([k, label]) => Object.assign(make('a', 'btn btn-block', label), { href: b.links[k] })))
+  $('plan-manage').hidden = !(paid && b.portal_url)
+  if (b.portal_url) $('plan-manage').href = b.portal_url
+}
+
+// Back from paying: Stripe tells the server separately, usually within seconds
+async function welcomeUpgrade() {
+  const params = new URLSearchParams(location.search)
+  if (!params.has('upgraded')) return
+  params.delete('upgraded')
+  history.replaceState(null, '', location.pathname + (params.size ? '?' + params : '') + location.hash)
+  showNotice('Thank you for upgrading! Your plan changes as soon as Stripe confirms the payment.')
+  await loadBilling()
+  for (let i = 0; i < 10 && S.billing?.plan === 'free'; i++) {
+    await new Promise(r => setTimeout(r, 3000))
+    await loadBilling()
+  }
+  if (S.billing && S.billing.plan !== 'free') showNotice(`You are now on the ${PLAN_NAMES[S.billing.plan]} plan.`, false, true)
 }
 
 // Shows the sign-in form and resolves once someone has signed in
@@ -174,7 +237,9 @@ function showAccount() {
   $('account-providers').replaceChildren(...S.providers.map(p =>
     S.linked.includes(p.id) ? make('p', 'modal-sub', `Connected to ${p.name}`)
                             : providerBtn(p, 'Connect ' + p.name, true)))
+  renderPlan()
   $('account').showModal()
+  loadBilling()
 }
 
 function showAccountMsg(text, good) {
@@ -189,6 +254,7 @@ function initAccount() {
   $('login-switch').addEventListener('click', () => showLoginMode($('login').dataset.mode !== 'signup'))
 
   $('btn-account').addEventListener('click', showAccount)
+  $('chat-upgrade').addEventListener('click', showAccount)
   $('account-admin').addEventListener('click', () => { $('account').close(); openAdmin() })
   $('account-form').addEventListener('submit', async e => {
     e.preventDefault()
@@ -222,7 +288,8 @@ async function apiFetch(method, path, body, { timeout } = {}) {
   }
   if (!res.ok) {
     const e = await res.json().catch(() => ({}))
-    throw Object.assign(new Error(e?.error?.message || `HTTP ${res.status}`), { status: res.status })
+    throw Object.assign(new Error(e?.error?.message || `HTTP ${res.status}`),
+      { status: res.status, code: e?.error?.code, details: e?.error?.details })
   }
   return res.status === 204 ? null : res.json()
 }
@@ -1994,7 +2061,8 @@ function renderChat() {
   chat.log.forEach((m, i) => {
     const el = make('div', 'msg ' + (m.failed ? 'error' : m.role), m.text)
     if (m.ids?.length) el.append(make('span', 'msg-meta', `${m.ids.length} element${m.ids.length > 1 ? 's' : ''} changed`))
-    if (m.failed && i === chat.log.length - 1) el.append(makeBtn('Try again', retryMessage))
+    if (m.failed && !m.limit && i === chat.log.length - 1) el.append(makeBtn('Try again', retryMessage))
+    if (m.limit && i === chat.log.length - 1 && S.billing?.plan !== 'team') el.append(makeBtn('See plans', showAccount))
     box.append(el)
   })
   if (pending) {
@@ -2045,8 +2113,10 @@ async function sendMessage(prompt) {
       pushAction({ type: 'change', changes: res.changes })
     }
     reply = { role: 'assistant', text: res.message || 'Done.', ids: res.changes.map(c => c.element_id) }
+    if (res.usage) setUsage(res.usage)
   } catch (e) {
-    reply = { role: 'assistant', text: e.message, failed: true }
+    reply = { role: 'assistant', text: e.message, failed: true, limit: e.code === 'AI_LIMIT' }
+    if (e.code === 'AI_LIMIT' && e.details?.usage) setUsage(e.details.usage)
   }
   chat.busyBoard = null
   addMessage(boardId, reply)
@@ -2373,8 +2443,10 @@ function userRow(u) {
   if (u.is_admin) name.append(badge('Admin'))
   if (u.disabled) name.append(badge('Turned off', 'off'))
   if (u.can_use_ai && !u.is_admin) name.append(badge('AI chat'))
+  if (u.plan !== 'free') name.append(badge(PLAN_NAMES[u.plan] + (u.plan_until ? ' until ' + new Date(u.plan_until).toLocaleDateString() : '')))
   const signIn = [...u.emails, ...(u.has_password ? ['password'] : [])].join(' · ') || 'no way to sign in'
-  main.append(name, make('div', 'adm-meta', `${signIn} · joined ${new Date(u.created_at).toLocaleDateString()} · ${u.boards} board${u.boards === 1 ? '' : 's'}`))
+  main.append(name, make('div', 'adm-meta', `${signIn} · joined ${new Date(u.created_at).toLocaleDateString()} · ${u.boards} board${u.boards === 1 ? '' : 's'}`
+    + (u.ai_chats ? ` · ${u.ai_chats} AI chat${u.ai_chats === 1 ? '' : 's'} this month` : '')))
 
   const replace = async change => {
     const fresh = await apiFetch('PATCH', `/admin/users/${u.id}`, change)
@@ -2385,6 +2457,7 @@ function userRow(u) {
     : adminBtn('Make admin', () => replace({ is_admin: true }), { confirm: 'Make admin?' }))
   if (!u.is_admin) acts.push(u.can_use_ai ? adminBtn('Remove AI chat', () => replace({ can_use_ai: false }))
     : adminBtn('Allow AI chat', () => replace({ can_use_ai: true })))
+  if (!u.is_admin) acts.push(adminBtn('Plan…', () => askPlan()))   // admins have no AI limit
   if (!me) {
     acts.push(u.disabled ? adminBtn('Turn on', () => replace({ disabled: false }))
       : adminBtn('Turn off', () => replace({ disabled: true }), { confirm: 'Turn off?', danger: true }))
@@ -2392,6 +2465,22 @@ function userRow(u) {
     acts.push(adminBtn('Delete…', () => askDelete(), { danger: true }))
   }
   const row = adminRow(main, acts)
+
+  function askPlan() {
+    if (row.querySelector('.adm-ask')) return
+    const ask = make('div', 'adm-ask'), pick = make('select', 'modal-in'), until = make('input', 'modal-in')
+    pick.setAttribute('aria-label', 'Plan')
+    for (const [k, v] of Object.entries(PLAN_NAMES)) pick.append(Object.assign(make('option', '', v), { value: k, selected: k === u.plan }))
+    Object.assign(until, { type: 'date', value: u.plan_until?.slice(0, 10) || '' })
+    until.setAttribute('aria-label', 'Until (empty for no end)')
+    const sync = () => { until.disabled = pick.value === 'free' }
+    pick.addEventListener('change', sync); sync()
+    ask.append(make('p', '', `Plan for ${u.username}. Leave the date empty for no end.`), pick, until,
+      adminBtn('Save plan', () => replace({ plan: pick.value, plan_until: pick.value === 'free' ? null : until.value || null })),
+      adminBtn('Cancel', () => ask.remove()))
+    row.append(ask)
+    pick.focus()
+  }
 
   function askDelete() {
     if (row.querySelector('.adm-ask')) return
@@ -3202,6 +3291,7 @@ async function init() {
   const ref = hashRef()
   if (ref) await loadBoard(ref)
   else openHome()
+  welcomeUpgrade()
 }
 
 init()

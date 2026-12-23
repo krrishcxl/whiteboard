@@ -10,7 +10,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
-SETS = ("auth edit snap grid home delb touch roles mail talk admin aiperm image oidc saves api export fill flagon flagoff agent speed").split()
+SETS = ("auth edit snap grid home delb touch roles mail talk admin aiperm image oidc saves api export fill flagon flagoff agent billing planui speed").split()
 OUT = Path(os.environ.get("TEST_OUTPUT") or HERE / "output")
 PYTHON = str(ROOT / ".venv" / "bin" / "python") if (ROOT / ".venv" / "bin" / "python").exists() else sys.executable
 # Never the settings in .env: no real keys, accounts or email

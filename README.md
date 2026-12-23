@@ -47,6 +47,7 @@ whiteboard_ai/
 │   ├── oidc.py              # Sign-in with Google and other providers
 │   ├── admin.py             # Command line: accounts and backups
 │   ├── backup.py            # Daily database copies
+│   ├── plans.py             # Plans and their monthly AI chat limits
 │   ├── security.py          # HTTPS enforcement and headers
 │   ├── models.py            # Pydantic request / response models
 │   ├── pubsub.py            # In-memory pub/sub for WebSocket broadcast
@@ -57,6 +58,7 @@ whiteboard_ai/
 │       ├── auth.py          # Sign in, sign out, password, tokens
 │       ├── whiteboards.py   # CRUD: create, list, get, patch, delete
 │       ├── events.py        # GET/POST events + GET snapshot
+│       ├── billing.py       # Your plan and usage; Stripe's webhook
 │       └── ws.py            # WebSocket (replay, broadcast, ping/pong)
 ├── frontend/                # Browser UI (vanilla HTML/CSS/JS, no build step)
 │   ├── index.html
@@ -130,7 +132,7 @@ python -m server.admin allow-ai NAME          # may use the AI chat; remove-ai N
 
 A site admin manages every account and board from **Account → Site admin**:
 
-- **People:** find anyone by username or sign-in email; make or remove admins; allow or stop someone using the AI chat; turn an account off or on; sign someone out everywhere; delete an account, either handing its boards to you or deleting them with it.
+- **People:** find anyone by username or sign-in email; make or remove admins; allow or stop someone using the AI chat; give someone a plan, until a date or with no end; turn an account off or on; sign someone out everywhere; delete an account, either handing its boards to you or deleting them with it.
 - **Boards:** find any board by title or owner; open it with the owner's rights; give it to another owner (the previous owner can still edit it); delete it, and restore deleted boards.
 - **Activity:** everything admins did, including opening a board only admin rights let them into.
 
@@ -178,6 +180,27 @@ Email is off until you choose how to send it in `.env`:
 - **Any other provider:** `MAIL_BACKEND=smtp` with `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD` and `SMTP_SECURITY` (`starttls`, `ssl` or `none`).
 
 Links point to `https://DOMAIN`, or to `PUBLIC_URL` if set. A failed email is logged and does not stop the sharing.
+
+### Plans and AI chats
+
+Every account is on a plan, which sets how much of the AI chat it may use each calendar month (UTC). A chat is one message to the AI:
+
+| Plan | AI chats a month | Tokens a month | Largest chat, tokens in / out |
+|------|------------------|----------------|-------------------------------|
+| Free | 30               | 150,000        | 8,000 / 4,000                 |
+| Pro  | 100              | 1,500,000      | 16,000 / 16,000               |
+| Team | 200              | 3,000,000      | 16,000 / 16,000               |
+
+The chat stops for the month when either the chats or the tokens run out. To fit a chat, the oldest board elements and conversation are left out of what the AI sees. Site admins have no monthly limit. The account dialog shows the plan and what is used, and the chat shows how many chats are left. Limits are in `server/plans.py`.
+
+A site admin can give anyone a plan, until a date or with no end, from the People tab. People can also upgrade themselves through Stripe:
+
+1. In Stripe, create a Pro and a Team product, each with its prices, and a payment link for each price. Set each link to redirect to `https://YOUR-DOMAIN/?upgraded=pro` (or `=team`) after payment.
+2. Add a webhook endpoint `https://YOUR-DOMAIN/api/v1/billing/stripe` for `checkout.session.completed` and `customer.subscription.created`, `.updated` and `.deleted`.
+3. Make a restricted API key with read access to Subscriptions.
+4. In `.env`, set `STRIPE_WEBHOOK_SECRET` (the endpoint's signing secret), `STRIPE_SECRET_KEY` (the restricted key), `STRIPE_PRO_PRODUCT` and `STRIPE_TEAM_PRODUCT` (the `prod_…` ids), and the links: `STRIPE_LINK_PRO_MONTHLY`, `STRIPE_LINK_PRO_YEARLY`, `STRIPE_LINK_TEAM_MONTHLY`, `STRIPE_LINK_TEAM_YEARLY`. Optionally set `STRIPE_PORTAL_URL` to Stripe's customer portal login link, so people can change or cancel. Restart the server.
+
+The links carry the account's id, so Stripe's notification of the payment says whose plan to change. A paid plan lasts until the end of the paid period plus 3 days, and renewals extend it. When a subscription ends, the account returns to Free, unless an admin gave it a plan separately. Each change appears in the admin activity log. The prices on the upgrade buttons are in `PLAN_OFFERS` in `frontend/app.js`; keep them the same as in Stripe.
 
 ---
 
@@ -467,7 +490,7 @@ Site admins only. Every change is recorded in the log.
 | Method   | Path | Description |
 |----------|------|-------------|
 | `GET`    | `/admin/users?q=` | Accounts, with sign-in emails and number of boards |
-| `PATCH`  | `/admin/users/:id` | `{"is_admin": true}`, `{"can_use_ai": true}`, `{"disabled": true}` (also signs them out) |
+| `PATCH`  | `/admin/users/:id` | `{"is_admin": true}`, `{"can_use_ai": true}`, `{"disabled": true}` (also signs them out), `{"plan": "pro", "plan_until": "2027-06-30"}` (no date for no end) |
 | `POST`   | `/admin/users/:id/sign-out` | End every session |
 | `DELETE` | `/admin/users/:id?boards=transfer` | Delete an account; `transfer` gives you its boards, `delete` deletes them |
 | `GET`    | `/admin/boards?q=&status=active` | Every board; `status=deleted` for deleted ones |
@@ -483,7 +506,9 @@ Site admins only. Every change is recorded in the log.
 | `GET`  | `/whiteboards/:id/snapshot` | Current canvas state (all elements)  |
 | `GET`  | `/whiteboards/:id/events`   | Event log with filtering             |
 | `POST` | `/whiteboards/:id/events`   | Append events (draw / modify canvas) |
-| `POST` | `/whiteboards/:id/draw`     | Draw from a chat `prompt` using AI (only with `AI_ENABLED=true`) |
+| `POST` | `/whiteboards/:id/draw`     | Draw from a chat `prompt` using AI (only with `AI_ENABLED=true`). Counts one chat from the plan; `429` with `AI_LIMIT` when the month's allowance is used |
+| `GET`  | `/billing`                  | Your plan, this month's AI chats and tokens, and where to upgrade |
+| `POST` | `/billing/stripe`           | Stripe's webhook. Checked against `STRIPE_WEBHOOK_SECRET` |
 | `POST` | `/whiteboards/:id/images`   | Store an image; the request body is the file itself |
 | `GET`  | `/whiteboards/:id/images/:image_id` | A stored image |
 | `GET`  | `/whiteboards/:id/export`   | Whole board as a PNG or SVG image; `max_side=480` for a preview |

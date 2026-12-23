@@ -100,12 +100,17 @@ class AdminUserOut(BaseModel):
     can_use_ai: bool  # admins can always
     created_at: str
     boards: int  # owned, not deleted
+    plan: str = "free"  # in force now
+    plan_until: Optional[str] = None
+    ai_chats: int = 0  # this month
 
 
 class AdminUserUpdate(BaseModel):
     is_admin: Optional[bool] = None
     disabled: Optional[bool] = None
     can_use_ai: Optional[bool] = None
+    plan: Optional[Literal["free", "pro", "team"]] = None
+    plan_until: Optional[str] = None  # a date, 2027-06-30; empty for no end. Only with plan
 
 
 class AdminBoardOut(BaseModel):
@@ -268,9 +273,28 @@ class DrawIn(BaseModel):
     viewport: Optional[Viewport] = None
 
 
+class AIUsageOut(BaseModel):
+    plan: str                # free, pro or team
+    unlimited: bool          # site admins
+    chats: int               # used this month
+    chat_limit: int          # 0 when unlimited
+    tokens: int
+    token_limit: int
+
+
 class DrawOut(BaseModel):
     message: str
     changes: list[dict[str, Any]]
+    usage: Optional[AIUsageOut] = None
+
+
+class BillingOut(BaseModel):
+    plan: str
+    plan_until: Optional[str]          # when a paid plan ends or renews
+    seats: int
+    usage: AIUsageOut
+    links: dict[str, str]              # pro_monthly, pro_yearly, team_monthly, team_yearly: where to pay
+    portal_url: Optional[str]          # where to change or cancel a subscription
 
 
 # ---------- Auth ----------
