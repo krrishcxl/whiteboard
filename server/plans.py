@@ -12,7 +12,7 @@ from typing import Optional
 
 import aiosqlite
 
-from .config import AI_MONTHLY_BUDGET, AI_PRICE_IN, AI_PRICE_OUT
+from . import settings
 
 # Tokens are counted at about 3.5 characters each, the rate for the board's JSON
 CHARS_PER_TOKEN = 3.5
@@ -124,15 +124,17 @@ async def settle(user_id: str, used: Optional[tuple[int, int]], db: aiosqlite.Co
 
 
 async def site_spend(db: aiosqlite.Connection) -> float:
-    """What the whole site spent on AI this month, in US dollars, from the token counts and AI_PRICE_*."""
+    """What the whole site spent on AI this month, in US dollars, from the token counts and the model's prices."""
     async with db.execute("SELECT tokens_in, tokens_out FROM ai_spend WHERE month = ?", (month(),)) as cur:
         r = await cur.fetchone()
-    return (r[0] * AI_PRICE_IN + r[1] * AI_PRICE_OUT) / 1e6 if r else 0.0
+    pin, pout = settings.prices()
+    return (r[0] * pin + r[1] * pout) / 1e6 if r else 0.0
 
 
 async def paused(db: aiosqlite.Connection) -> bool:
-    """True once this month's spending reaches AI_MONTHLY_BUDGET."""
-    return AI_MONTHLY_BUDGET > 0 and await site_spend(db) >= AI_MONTHLY_BUDGET
+    """True once this month's spending reaches the site's monthly AI budget."""
+    limit = settings.budget()
+    return limit > 0 and await site_spend(db) >= limit
 
 
 def _next_month() -> str:

@@ -626,6 +626,13 @@ a.adm-name:hover { text-decoration: underline; }
 .adm-acts .modal-in { flex: 1 1 180px; min-width: 0; }
 .adm-ask { flex-basis: 100%; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 13px; }
 .adm-ask p { flex-basis: 100%; }
+#admin-ai { max-width: 560px; display: flex; flex-direction: column; gap: 10px; padding: 4px 0 24px; }
+#admin-ai label { display: flex; flex-direction: column; gap: 4px; font-size: 13px; color: var(--text-muted); }
+#admin-ai label .modal-in { margin: 0; color: var(--text); }
+#admin-ai .adm-check { flex-direction: row; align-items: center; gap: 8px; font-size: 14px; color: var(--text); }
+#admin-ai .link-btn { margin: -4px 0 0; align-self: flex-start; font-size: 13px; }
+#admin-ai .adm-meta { margin: -4px 0 0; }
+#admin-ai #ai-save { align-self: flex-start; }
 .adm-ask .modal-in { width: auto; margin: 0; padding: 5px 8px; font-size: 13px; }
 .badge { padding: 1px 7px; border-radius: 9px; background: var(--accent-bg); color: var(--accent-hover); font-size: 11px; font-weight: 600; }
 .badge.off { background: #ffebee; color: #c62828; }

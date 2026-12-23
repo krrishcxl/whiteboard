@@ -2011,7 +2011,7 @@ function finishEdit() {
 
 // ─── Chat ─────────────────────────────────────────────────────────────────────
 // Conversations are kept per board in this browser: [{ role, text, ids?, failed? }]
-const CHAT_ON = document.body.dataset.chat === 'on'   // set by the server from AI_ENABLED
+const CHAT_ON = document.body.dataset.chat === 'on'   // set by the server: AI_ENABLED, or Site admin, AI
 const CHAT_IDEAS = ['Draw a red house with a blue door', 'Sketch a simple login flowchart', 'What is on this board?']
 const CHAT_KEEP = 100, CHAT_HISTORY = 20
 const smallScreen = matchMedia('(max-width: 768px)')
@@ -2371,7 +2371,54 @@ function showAdminView(view) {
   $('admin-deleted-lbl').hidden = view !== 'boards'
   $('admin-search').placeholder = view === 'users' ? 'Search by username or email' : 'Search by name or owner'
   $('admin-list').replaceChildren()
+  const ai = view === 'ai'
+  $('admin-ai').hidden = !ai; $('admin-list').hidden = ai; $('admin-more').hidden = true
+  if (ai) { $('admin-bar').hidden = true; loadAISettings(); return }
   loadAdmin()
+}
+
+// --- Site admin: AI settings ---
+// Keys come back as their last 4 characters only. An empty key field leaves the key as it is.
+async function loadAISettings() {
+  const load = ++admin.loads
+  $('admin-note').textContent = 'Loading…'; $('admin-err').textContent = ''; showAIMsg('')
+  try {
+    const a = await apiFetch('GET', '/admin/ai')
+    if (load === admin.loads) fillAISettings(a)
+  } catch (e) { $('admin-err').textContent = adminFail(e) }
+  $('admin-note').textContent = ''
+}
+
+function fillAISettings(a) {
+  $('ai-enabled').checked = a.enabled
+  $('ai-state').textContent = a.ready ? 'People allowed to use the AI chat can use it now.'
+    : a.enabled ? `The chat is on, but there is no key for ${a.model}, so chats fail until one is added.` : 'The chat is off for everyone.'
+  $('ai-model').value = a.model
+  for (const k of ['openai', 'anthropic']) {
+    const tail = a[k + '_key'], from = a[k + '_key_from'], input = $('ai-' + k)
+    input.value = ''
+    input.placeholder = tail ? `Set ${from === 'env' ? 'in .env' : 'here'}: ${tail}. Type a new key to replace it.` : 'Not set'
+    $(`ai-${k}-clear`).hidden = from !== 'site'
+  }
+  $('ai-budget').value = a.budget; $('ai-price-in').value = a.price_in; $('ai-price-out').value = a.price_out
+  $('ai-spend').textContent = `Spent this month: $${a.spend.toFixed(2)}` + (a.budget ? ` of $${a.budget}.` : ', with no limit.')
+}
+
+function showAIMsg(text, good = true) {
+  $('ai-msg').className = good ? 'form-ok' : 'form-err'
+  $('ai-msg').textContent = text
+}
+
+async function saveAISettings(change) {
+  const form = $('admin-ai')
+  for (const el of form.elements) el.disabled = true
+  showAIMsg(change.openai_key || change.anthropic_key ? 'Checking the key…' : 'Saving…')
+  try {
+    const a = await apiFetch('PUT', '/admin/ai', change)
+    fillAISettings(a)
+    showAIMsg(a.enabled !== CHAT_ON ? 'Saved. Reload the page to see the change to the chat.' : 'Saved.')
+  } catch (e) { showAIMsg(adminFail(e), false) }
+  for (const el of form.elements) el.disabled = false
 }
 
 const adminFail = e => e.status ? e.message : 'The server cannot be reached.'
@@ -2548,6 +2595,7 @@ const ADMIN_ACTIONS = {
   'user.sign_out': t => `signed out ${t} everywhere`, 'user.delete': t => `deleted the account ${t}`,
   'board.open': t => `opened “${t}”`, 'board.owner': t => `changed the owner of “${t}”`,
   'board.delete': t => `deleted “${t}”`, 'board.restore': t => `restored “${t}”`,
+  'user.plan': t => `changed ${t}'s plan`, 'settings.ai': () => 'changed the AI settings',
 }
 
 function logRow(e) {
@@ -2565,6 +2613,16 @@ function initAdmin() {
   $('admin-search').addEventListener('input', () => { clearTimeout(admin.timer); admin.timer = setTimeout(() => loadAdmin(), 250) })
   $('admin-search').addEventListener('keydown', e => { if (e.key === 'Enter') loadAdmin() })
   $('admin-deleted').addEventListener('change', () => { $('admin-list').replaceChildren(); loadAdmin() })
+  $('admin-ai').addEventListener('submit', e => {
+    e.preventDefault()
+    const change = {
+      enabled: $('ai-enabled').checked, model: $('ai-model').value.trim(),
+      budget: +$('ai-budget').value, price_in: +$('ai-price-in').value, price_out: +$('ai-price-out').value,
+    }
+    for (const k of ['openai', 'anthropic']) if ($('ai-' + k).value.trim()) change[k + '_key'] = $('ai-' + k).value.trim()
+    saveAISettings(change)
+  })
+  for (const k of ['openai', 'anthropic']) $(`ai-${k}-clear`).addEventListener('click', () => saveAISettings({ [k + '_key']: '' }))
 }
 
 // ─── Home screen: finding and creating boards ─────────────────────────────────

@@ -7,12 +7,14 @@ from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from .backup import run_daily
-from .config import AI_ENABLED, DATABASE_PATH
+from . import settings
+from .config import DATABASE_PATH
 from .database import init_db, only_server
 from .routers import admin as admin_router
 from .routers import auth as auth_router
 from .routers import billing as billing_router
 from .routers import comments as comments_router
+from .routers import draw as draw_router
 from .routers import events as ev_router
 from .routers import export as export_router
 from .routers import images as images_router
@@ -59,10 +61,19 @@ _PREFIX = "/api/v1"
 app.include_router(auth_router.router, prefix=_PREFIX)
 app.include_router(wb_router.router, prefix=_PREFIX)
 app.include_router(ev_router.router, prefix=_PREFIX)
-if AI_ENABLED:
-    from .routers import draw as draw_router
+app.include_router(draw_router.router, prefix=_PREFIX)  # answers only while the chat is on
+_full_openapi = app.openapi
 
-    app.include_router(draw_router.router, prefix=_PREFIX)
+
+def _openapi() -> dict:
+    """The API docs list the chat only while it is on, which a site admin can change."""
+    schema = _full_openapi()
+    if settings.chat_enabled():
+        return schema
+    return {**schema, "paths": {k: v for k, v in schema["paths"].items() if not k.endswith("/draw")}}
+
+
+app.openapi = _openapi  # type: ignore[method-assign]
 app.include_router(export_router.router, prefix=_PREFIX)
 app.include_router(images_router.router, prefix=_PREFIX)
 app.include_router(members_router.router, prefix=_PREFIX)
@@ -95,6 +106,6 @@ async def health() -> dict:
 @app.get("/", include_in_schema=False)
 async def serve_ui() -> HTMLResponse:
     html = (_FRONTEND / "index.html").read_text(encoding="utf-8")
-    if AI_ENABLED:
+    if settings.chat_enabled():
         html = html.replace('<body data-chat="off">', '<body data-chat="on">', 1)
     return HTMLResponse(html, headers=_REVALIDATE)

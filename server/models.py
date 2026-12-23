@@ -113,6 +113,30 @@ class AdminUserUpdate(BaseModel):
     plan_until: Optional[str] = None  # a date, 2027-06-30; empty for no end. Only with plan
 
 
+class AdminAIOut(BaseModel):
+    enabled: bool                 # the chat is on
+    ready: bool                   # on, and there is a key for the model's provider
+    model: str
+    openai_key: Optional[str]     # the key's last 4 characters, never the key
+    openai_key_from: Optional[str]     # "site" (set here) or "env"
+    anthropic_key: Optional[str]
+    anthropic_key_from: Optional[str]
+    budget: float                 # US dollars a month; 0 for no limit
+    price_in: float               # US dollars per million tokens
+    price_out: float
+    spend: float                  # this month so far
+
+
+class AdminAIUpdate(BaseModel):
+    enabled: Optional[bool] = None
+    model: Optional[str] = Field(None, max_length=100)
+    openai_key: Optional[str] = Field(None, max_length=500)     # "" removes the key set here
+    anthropic_key: Optional[str] = Field(None, max_length=500)
+    budget: Optional[float] = Field(None, ge=0, le=1_000_000)
+    price_in: Optional[float] = Field(None, ge=0, le=10_000)
+    price_out: Optional[float] = Field(None, ge=0, le=10_000)
+
+
 class AdminBoardOut(BaseModel):
     id: str
     slug: str

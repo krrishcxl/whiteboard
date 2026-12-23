@@ -12,3 +12,5 @@ caddy/*.caddy
 
 # Test runs: logs, screenshots and downloads
 tests/output/
+settings.json
+settings.tmp

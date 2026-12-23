@@ -182,6 +182,36 @@ with TestClient(M.app, raise_server_exceptions=False) as t:
     A("PATCH", f"/users/{ids['erin']}", json={"can_use_ai": True})
     ok("and allowing it again lifts that", q("SELECT ai_blocked FROM users WHERE id=?", ids["erin"]) == [(0,)])
 
+    # AI settings from the web page
+    import server.routers.admin as AD, server.settings as ST
+    from fastapi import HTTPException
+    async def check(which, key):
+        if key.endswith("bad"): raise HTTPException(400, f"{which} did not accept that key. Nothing was saved.")
+    AD.check_key = check
+    g = A("GET", "/ai").json()
+    ok("admins see the AI settings", g["enabled"] is True and g["model"] == "gpt-4o" and g["budget"] == 1 and g["openai_key"] is None, g)
+    ok("only admins", t.get("/api/v1/admin/ai", headers=H["tina"]).status_code == 403)
+    r = A("PUT", "/ai", json={"openai_key": "sk-test-bad"})
+    ok("a refused key is not saved", r.status_code == 400 and A("GET", "/ai").json()["openai_key"] is None and not ST.PATH.exists(), r.text)
+    r = A("PUT", "/ai", json={"openai_key": " sk-test-1234abcd ", "budget": 0})
+    g = r.json()
+    ok("a key is saved and shown only by its end", g["openai_key"] == "…abcd" and g["openai_key_from"] == "site" and "sk-test" not in r.text and g["ready"], r.text)
+    ok("in a file only the server can read", ST.PATH.exists() and oct(ST.PATH.stat().st_mode & 0o777) == "0o600" and json.loads(ST.PATH.read_text())["openai_key"] == "sk-test-1234abcd")
+    ok("and not in the database", not any("sk-test" in str(row) for row in q("SELECT * FROM admin_log") + q("SELECT * FROM users")))
+    ok("the AI uses it", __import__("server.settings", fromlist=["x"]).key() == "sk-test-1234abcd")
+    ok("a budget of 0 lifts the pause", draw("paula").status_code == 200)
+    ok("the change is in the activity log", any("…abcd" in (r[0] or "") for r in q("SELECT detail FROM admin_log WHERE action='settings.ai'")), q("SELECT * FROM admin_log WHERE action='settings.ai'"))
+    r = A("PUT", "/ai", json={"enabled": False})
+    ok("turning the chat off stops it", r.json()["enabled"] is False and draw("paula").status_code == 404 and 'data-chat="off"' in t.get("/").text)
+    A("PUT", "/ai", json={"enabled": True, "model": "claude-sonnet-5-5", "price_in": 3, "price_out": 15})
+    g = A("GET", "/ai").json()
+    ok("a Claude model needs an Anthropic key", g["model"] == "claude-sonnet-5-5" and not g["ready"] and 'data-chat="on"' in t.get("/").text and g["price_out"] == 15, g)
+    ok("the settings survive a restart", (ST.load(), ST.model())[1] == "claude-sonnet-5-5")
+    r = A("PUT", "/ai", json={"openai_key": "", "model": "gpt-4o"})
+    ok("a key set here can be cleared", r.json()["openai_key"] is None and "openai_key" not in json.loads(ST.PATH.read_text()), r.text)
+    ok("bad values are refused", A("PUT", "/ai", json={"budget": -5}).status_code == 422)
+    ST.save({"budget": None, "price_in": None, "price_out": None})
+
     BL.STRIPE_WEBHOOK_SECRET = ""
     ok("without Stripe set up, nobody can pay", bill("tina")["links"] == {} and hook({"id": "evt_8", "type": "x"}).status_code == 404)
 

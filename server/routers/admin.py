@@ -10,8 +10,10 @@ from ..auth import User, find_user, require_admin
 from ..database import get_db
 from ..db_helpers import log_admin
 from ..errors import bad_request, not_found
-from ..models import AdminBoardOut, AdminBoardUpdate, AdminLogOut, AdminPage, AdminUserOut, AdminUserUpdate
-from ..plans import current_plan
+from ..models import AdminAIOut, AdminAIUpdate, AdminBoardOut, AdminBoardUpdate, AdminLogOut, AdminPage, AdminUserOut, AdminUserUpdate
+from .. import settings
+from ..config import AI_KEY_CHECK
+from ..plans import current_plan, site_spend
 from ..pubsub import ACCESS_CHANGED, pubsub
 
 router = APIRouter(prefix="/admin", tags=["admin"])
@@ -144,6 +146,90 @@ async def update_user(
     await db.commit()
     await pubsub.publish_all({"type": ACCESS_CHANGED})  # open boards recheck what this person may do
     return _user_out(await _user(user_id, db))
+
+
+# ---------- AI settings ----------
+
+def _tail(key: str) -> Optional[str]:
+    return "…" + key[-4:] if key else None
+
+
+async def _ai_out(db: aiosqlite.Connection) -> AdminAIOut:
+    pin, pout = settings.prices()
+    return AdminAIOut(
+        enabled=settings.chat_enabled(), ready=settings.chat_ready(), model=settings.model(),
+        openai_key=_tail(settings.key("openai")), openai_key_from=settings.key_source("openai"),
+        anthropic_key=_tail(settings.key("anthropic")), anthropic_key_from=settings.key_source("anthropic"),
+        budget=settings.budget(), price_in=pin, price_out=pout, spend=round(await site_spend(db), 2),
+    )
+
+
+async def check_key(which: str, key: str) -> None:
+    """Ask the provider to list its models with the key. Raises a bad request if it is refused."""
+    import httpx
+
+    url, headers = (
+        ("https://api.anthropic.com/v1/models", {"x-api-key": key, "anthropic-version": "2023-06-01"})
+        if which == "anthropic" else
+        ("https://api.openai.com/v1/models", {"Authorization": f"Bearer {key}"})
+    )
+    name = "Anthropic" if which == "anthropic" else "OpenAI"
+    try:
+        async with httpx.AsyncClient(timeout=15) as client:
+            res = await client.get(url, headers=headers)
+    except httpx.HTTPError as exc:
+        raise bad_request(f"Could not reach {name} to check the key ({type(exc).__name__}). Nothing was saved.")
+    if res.status_code in (401, 403):
+        raise bad_request(f"{name} did not accept that key. Nothing was saved.")
+    if res.status_code >= 400:
+        raise bad_request(f"{name} answered {res.status_code} when checking the key. Nothing was saved.")
+
+
+@router.get("/ai", response_model=AdminAIOut)
+async def get_ai(_: User = Depends(require_admin), db: aiosqlite.Connection = Depends(get_db)) -> AdminAIOut:
+    """The AI chat's settings. Keys show only their last 4 characters."""
+    return await _ai_out(db)
+
+
+@router.put("/ai", response_model=AdminAIOut)
+async def update_ai(
+    body: AdminAIUpdate, admin: User = Depends(require_admin), db: aiosqlite.Connection = Depends(get_db),
+) -> AdminAIOut:
+    """Change the AI chat's settings. A new key is checked with its provider first; "" removes one set here."""
+    changes: dict[str, Any] = {}
+    said: list[str] = []
+    if body.enabled is not None and body.enabled != settings.chat_enabled():
+        changes["ai_enabled"] = body.enabled
+        said.append("chat on" if body.enabled else "chat off")
+    if body.model is not None and body.model.strip() and body.model.strip() != settings.model():
+        changes["model"] = body.model.strip()
+        said.append(f"model {changes['model']}")
+    for which in ("openai", "anthropic"):
+        new = getattr(body, f"{which}_key")
+        if new is None:
+            continue
+        new = new.strip()
+        if not new:
+            if settings.key_source(which) == "site":
+                changes[f"{which}_key"] = None
+                said.append(f"{which} key removed")
+            continue
+        if AI_KEY_CHECK:
+            await check_key(which, new)
+        changes[f"{which}_key"] = new
+        said.append(f"{which} key {_tail(new)}")
+    for field, label in (("budget", "budget $"), ("price_in", "price in $"), ("price_out", "price out $")):
+        value = getattr(body, field)
+        if value is not None:
+            current = settings.budget() if field == "budget" else settings.prices()[field == "price_out"]
+            if value != current:
+                changes[field] = value
+                said.append(f"{label}{value:g}")
+    if changes:
+        settings.save(changes)
+        await log_admin(db, admin.id, admin.username, "settings.ai", "site", "ai", "AI chat", ", ".join(said))
+        await db.commit()
+    return await _ai_out(db)
 
 
 @router.post("/users/{user_id}/sign-out", status_code=204)

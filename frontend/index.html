@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, interactive-widget=resizes-content">
   <title>Whiteboard AI</title>
-  <link rel="stylesheet" href="/static/style.css?v=13">
+  <link rel="stylesheet" href="/static/style.css?v=14">
 </head>
 <body data-chat="off">
 <div id="app">
@@ -169,6 +169,7 @@
         <button class="home-tab admin-tab" data-view="users" aria-pressed="true">People</button>
         <button class="home-tab admin-tab" data-view="boards" aria-pressed="false">Boards</button>
         <button class="home-tab admin-tab" data-view="log" aria-pressed="false">Activity</button>
+        <button class="home-tab admin-tab" data-view="ai" aria-pressed="false">AI</button>
       </div>
       <div class="home-bar" id="admin-bar">
         <input type="search" id="admin-search" class="modal-in" aria-label="Search" autocomplete="off" autocapitalize="none" spellcheck="false">
@@ -177,6 +178,22 @@
       <p id="admin-err" class="form-err" role="alert"></p>
       <p id="admin-note" role="status"></p>
       <ul id="admin-list"></ul>
+      <form id="admin-ai" autocomplete="off" hidden>
+        <label class="adm-check"><input type="checkbox" id="ai-enabled"> The AI chat is on</label>
+        <p id="ai-state" class="adm-meta"></p>
+        <label>Model <input id="ai-model" class="modal-in" spellcheck="false" autocapitalize="none" required></label>
+        <p class="adm-meta">Names starting with claude- use Anthropic; others use OpenAI.</p>
+        <label>OpenAI API key <input id="ai-openai" class="modal-in" type="password" spellcheck="false"></label>
+        <button type="button" class="link-btn" id="ai-openai-clear" hidden>Clear the OpenAI key set here</button>
+        <label>Anthropic API key <input id="ai-anthropic" class="modal-in" type="password" spellcheck="false"></label>
+        <button type="button" class="link-btn" id="ai-anthropic-clear" hidden>Clear the Anthropic key set here</button>
+        <label>Most the site may spend on AI a month, US dollars (0 for no limit) <input id="ai-budget" class="modal-in" type="number" min="0" step="any" required></label>
+        <label>Model price per million tokens in, US dollars <input id="ai-price-in" class="modal-in" type="number" min="0" step="any" required></label>
+        <label>Model price per million tokens out, US dollars <input id="ai-price-out" class="modal-in" type="number" min="0" step="any" required></label>
+        <p id="ai-spend" class="adm-meta"></p>
+        <p id="ai-msg" role="status"></p>
+        <button type="submit" class="btn btn-primary" id="ai-save">Save</button>
+      </form>
       <button class="btn" id="admin-more" hidden>Show more</button>
     </div>
   </section>
@@ -280,6 +297,6 @@
   <div class="dlg-row"><button type="button" class="btn btn-primary" data-close>Close</button></div>
 </dialog>
 
-<script src="/static/app.js?v=13"></script>
+<script src="/static/app.js?v=14"></script>
 </body>
 </html>

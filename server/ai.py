@@ -11,7 +11,7 @@ import re
 import uuid
 from typing import Any, Optional, Sequence
 
-from .config import AI_MODEL
+from . import settings
 from .plans import CHARS_PER_TOKEN
 from .models import ChatTurn, EventIn, EventType
 
@@ -141,9 +141,9 @@ _TOO_LARGE = "The drawing was too large to finish. Try a simpler prompt, or ask 
 async def _ask_openai(user: str, max_out: int) -> tuple[str, tuple[int, int]]:
     from openai import AsyncOpenAI
 
-    async with AsyncOpenAI(timeout=_TIMEOUT) as client:
+    async with AsyncOpenAI(api_key=settings.key("openai"), timeout=_TIMEOUT) as client:
         res = await client.chat.completions.create(
-            model=AI_MODEL,
+            model=settings.model(),
             messages=[{"role": "system", "content": _SYSTEM}, {"role": "user", "content": user}],
             response_format={"type": "json_object"},
             max_completion_tokens=max_out,
@@ -157,9 +157,9 @@ async def _ask_openai(user: str, max_out: int) -> tuple[str, tuple[int, int]]:
 async def _ask_anthropic(user: str, max_out: int) -> tuple[str, tuple[int, int]]:
     from anthropic import AsyncAnthropic
 
-    async with AsyncAnthropic(timeout=_TIMEOUT) as client:
+    async with AsyncAnthropic(api_key=settings.key("anthropic"), timeout=_TIMEOUT) as client:
         async with client.messages.stream(
-            model=AI_MODEL,
+            model=settings.model(),
             max_tokens=max_out,
             system=_SYSTEM,
             messages=[{"role": "user", "content": user}],
@@ -173,7 +173,10 @@ async def _ask_anthropic(user: str, max_out: int) -> tuple[str, tuple[int, int]]
 
 async def generate(user: str, max_out: int = 32000) -> tuple[str, list[Any], tuple[int, int]]:
     """Ask the configured model; return (message, raw events, (tokens in, tokens out))."""
-    ask = _ask_anthropic if AI_MODEL.startswith("claude-") else _ask_openai
+    model = settings.model()
+    if not settings.key():
+        raise AIError("No AI key is set. A site admin can add one under Site admin, AI.", 503)
+    ask = _ask_anthropic if settings.provider(model) == "anthropic" else _ask_openai
     try:
         text, used = await ask(user, max_out)
     except AIError:
@@ -183,13 +186,13 @@ async def generate(user: str, max_out: int = 32000) -> tuple[str, list[Any], tup
         name = type(exc).__name__
         print(f"AI request failed: {name} (status {getattr(exc, 'status_code', None)})")
         if name in ("OpenAIError", "AuthenticationError", "PermissionDeniedError", "TypeError"):
-            raise AIError(f"The API key for {AI_MODEL} is missing or was rejected. Check .env.", 503)
+            raise AIError(f"The API key for {model} was rejected. A site admin can change it under Site admin, AI.", 503)
         if name == "RateLimitError":
             raise AIError("The AI provider's rate limit or quota was reached.", 503)
         if name == "APITimeoutError":
             raise AIError("The AI took too long to answer. Try again.", 504)
         if name == "NotFoundError":
-            raise AIError(f"The model {AI_MODEL} is not available. Check WB_MODEL in .env.", 503)
+            raise AIError(f"The model {model} is not available. A site admin can change it under Site admin, AI.", 503)
         raise AIError("The AI request failed. Try again.")
 
     text = re.sub(r"^\s*```\w*\s*|\s*```\s*$", "", text)

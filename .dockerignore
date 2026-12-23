@@ -5,3 +5,5 @@ data
 backups
 whiteboard.db*
 **/__pycache__
+settings.json
+settings.tmp

@@ -1,6 +1,6 @@
 """The plan in the account dialog, the AI chats left under the chat, and coming back from paying."""
 import os, sqlite3
-os.environ.update(AI_ENABLED="true", STRIPE_WEBHOOK_SECRET="whsec_test", STRIPE_PRO_PRODUCT="prod_pro",
+os.environ.update(AI_ENABLED="true", AI_KEY_CHECK="false", STRIPE_WEBHOOK_SECRET="whsec_test", STRIPE_PRO_PRODUCT="prod_pro",
                   STRIPE_LINK_PRO_MONTHLY="https://buy.stripe.com/test_pm", STRIPE_LINK_TEAM_YEARLY="https://buy.stripe.com/test_ty",
                   STRIPE_PORTAL_URL="https://billing.stripe.com/p/login/test_x")
 import harness as cdp
@@ -60,6 +60,20 @@ async def t(c):
     await until(f"{row}.querySelector('.adm-name').textContent.includes('Team until')")
     ok("an admin gives a plan from People", "Team until" in await js(f"{row}.querySelector('.adm-name').textContent"))
     await c.shot("plan-admin.png")
+
+    # AI settings: a key goes in, and only its end comes back
+    await js("document.querySelector('.admin-tab[data-view=ai]').click()"); await until("!$('admin-ai').hidden&&$('ai-model').value==='gpt-4o'")
+    ok("the AI tab shows the settings", await js("[$('admin-list').hidden,$('admin-bar').hidden,$('ai-enabled').checked,$('ai-openai').placeholder,$('ai-budget').value]") == [True, True, True, "Not set", "50"])
+    await js("$('ai-openai').value='sk-test-0000wxyz';$('ai-budget').value='20';$('ai-save').click()")
+    await until("$('ai-msg').textContent.startsWith('Saved')")
+    v = await js("[$('ai-openai').value,$('ai-openai').placeholder,$('ai-spend').textContent,$('ai-state').textContent,$('ai-openai-clear').hidden]")
+    ok("a saved key shows only its end", v[0] == "" and v[1].startswith("Set here: …wxyz") and v[2] == "Spent this month: $0.00 of $20." and v[3].startswith("People allowed") and v[4] is False, v)
+    await c.shot("plan-ai-settings.png")
+    await js("$('ai-openai-clear').click()"); await until("$('ai-openai').placeholder==='Not set'")
+    ok("and can be cleared", await js("$('ai-openai-clear').hidden"))
+    await js("document.querySelector('.admin-tab[data-view=log]').click()"); await until("[...document.querySelectorAll('#admin-list li')].some(l=>l.textContent.includes('changed the AI settings'))")
+    ok("the activity says what changed", await js("[...document.querySelectorAll('#admin-list li')].some(l=>l.textContent.includes('openai key …wxyz, budget $20'))"))
+    await js("document.querySelector('.admin-tab[data-view=users]').click()"); await until("!$('admin-list').hidden&&$('admin-ai').hidden")
     await js("closeAdmin?.()")
 
     await c.size(390, 800, True); await js("showAccount()"); await until("$('account').open")

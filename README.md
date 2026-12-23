@@ -47,6 +47,7 @@ whiteboard_ai/
 │   ├── oidc.py              # Sign-in with Google and other providers
 │   ├── admin.py             # Command line: accounts and backups
 │   ├── backup.py            # Daily database copies
+│   ├── settings.py      # AI settings changed from Site admin, kept beside the database
 │   ├── plans.py             # Plans and their monthly AI chat limits
 │   ├── security.py          # HTTPS enforcement and headers
 │   ├── models.py            # Pydantic request / response models
@@ -196,6 +197,8 @@ The chat stops for the month when either the chats or the tokens run out. To fit
 **Who gets the AI chat:** an account gets it when it signs up, or connects, with Google or another provider that has verified its email. Accounts with only a password need a site admin to allow it, since making many of those is easy. Once an admin removes someone's AI chat, connecting Google does not bring it back; allowing it again does.
 
 **Site-wide budget:** `AI_MONTHLY_BUDGET` (default `50`, in US dollars; `0` for none) is the most the whole site may spend on AI in a calendar month. Spending is worked out from the tokens used and the model's prices, `AI_PRICE_IN` and `AI_PRICE_OUT` in dollars per million tokens (defaults `2.5` and `10`, for `gpt-4o`); set them for your model. Once it is reached, the chat pauses for everyone except site admins until the next month. Admins see the month's spending in their account dialog. Set a spending limit at your AI provider too.
+
+**Changing AI settings from the web page:** site admins have an **AI** tab under Site admin. It turns the chat on or off and sets the model, the OpenAI and Anthropic API keys, the monthly budget and the model's prices. These take the place of the same settings in `.env` without a restart, and the chat's visibility changes for people when they next load the page. A new key is tried with its provider before it is saved (`AI_KEY_CHECK=false` skips that). Keys are shown only by their last 4 characters and are never written to the database, the activity log or backups: they are kept in `settings.json` beside the database (`SETTINGS_PATH` to move it), readable only by the server, like `.env`. Clearing a key set there brings back the one in `.env`, if any.
 
 A site admin can give anyone a plan, until a date or with no end, from the People tab. People can also upgrade themselves through Stripe:
 
@@ -497,6 +500,8 @@ Site admins only. Every change is recorded in the log.
 | `PATCH`  | `/admin/users/:id` | `{"is_admin": true}`, `{"can_use_ai": true}`, `{"disabled": true}` (also signs them out), `{"plan": "pro", "plan_until": "2027-06-30"}` (no date for no end) |
 | `POST`   | `/admin/users/:id/sign-out` | End every session |
 | `DELETE` | `/admin/users/:id?boards=transfer` | Delete an account; `transfer` gives you its boards, `delete` deletes them |
+| `GET`    | `/admin/ai` | The AI chat's settings; keys only by their last 4 characters |
+| `PUT`    | `/admin/ai` | Change any of `enabled`, `model`, `openai_key`, `anthropic_key` (`""` clears one set here), `budget`, `price_in`, `price_out` |
 | `GET`    | `/admin/boards?q=&status=active` | Every board; `status=deleted` for deleted ones |
 | `PATCH`  | `/admin/boards/:id` | Change the owner: `{"owner": "kim"}` (username or email) |
 | `DELETE` | `/admin/boards/:id` | Delete a board |

@@ -52,6 +52,8 @@ AI_MONTHLY_BUDGET: float = float(os.getenv("AI_MONTHLY_BUDGET") or 50)
 # The model's prices in US dollars per million tokens, to work out what was spent. Defaults are gpt-4o's
 AI_PRICE_IN: float = float(os.getenv("AI_PRICE_IN") or 2.5)
 AI_PRICE_OUT: float = float(os.getenv("AI_PRICE_OUT") or 10)
+# Keys set from the web page are tried with the provider before they are saved; false skips that
+AI_KEY_CHECK: bool = os.getenv("AI_KEY_CHECK", "true").strip().lower() not in ("0", "false", "no", "off")
 MAX_EVENTS_PER_BATCH: int = 500
 
 # Paid plans through Stripe. Without STRIPE_WEBHOOK_SECRET nobody can upgrade, and everyone is on Free

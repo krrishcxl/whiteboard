@@ -3,7 +3,7 @@ from typing import Any
 import aiosqlite
 from fastapi import APIRouter, Depends, HTTPException
 
-from .. import plans
+from .. import plans, settings
 from ..ai import AIError, build_prompt, generate, plan_changes
 from ..auth import User, get_current_user
 from ..database import get_db
@@ -49,6 +49,8 @@ async def draw(
     Each message is one AI chat from the plan's monthly allowance. It is refused with
     AI_LIMIT (429) once the month's chats or tokens are used up.
     """
+    if not settings.chat_enabled():
+        raise HTTPException(status_code=404, detail="Not Found")
     client_id = user.id
     prompt = body.prompt.strip()
     if not prompt:
