@@ -125,7 +125,7 @@ python -m server.admin reset-password NAME    # also signs them out everywhere
 python -m server.admin claim-boards NAME      # take over boards that belong to no account
 python -m server.admin list-users
 python -m server.admin make-admin NAME        # a site admin; remove-admin NAME undoes it
-python -m server.admin allow-ai NAME          # may use the AI chat; remove-ai NAME undoes it
+python -m server.admin allow-ai NAME          # may use the AI chat; remove-ai NAME takes it away for good
 ```
 
 ### Site admins
@@ -192,6 +192,10 @@ Every account is on a plan, which sets how much of the AI chat it may use each c
 | Team | 200              | 3,000,000      | 16,000 / 16,000               |
 
 The chat stops for the month when either the chats or the tokens run out. To fit a chat, the oldest board elements and conversation are left out of what the AI sees. Site admins have no monthly limit. The account dialog shows the plan and what is used, and the chat shows how many chats are left. Limits are in `server/plans.py`.
+
+**Who gets the AI chat:** an account gets it when it signs up, or connects, with Google or another provider that has verified its email. Accounts with only a password need a site admin to allow it, since making many of those is easy. Once an admin removes someone's AI chat, connecting Google does not bring it back; allowing it again does.
+
+**Site-wide budget:** `AI_MONTHLY_BUDGET` (default `50`, in US dollars; `0` for none) is the most the whole site may spend on AI in a calendar month. Spending is worked out from the tokens used and the model's prices, `AI_PRICE_IN` and `AI_PRICE_OUT` in dollars per million tokens (defaults `2.5` and `10`, for `gpt-4o`); set them for your model. Once it is reached, the chat pauses for everyone except site admins until the next month. Admins see the month's spending in their account dialog. Set a spending limit at your AI provider too.
 
 A site admin can give anyone a plan, until a date or with no end, from the People tab. People can also upgrade themselves through Stripe:
 

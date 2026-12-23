@@ -164,7 +164,9 @@ function renderPlan() {
   const u = b.usage, paid = b.plan !== 'free'
   $('plan-name').textContent = PLAN_NAMES[b.plan] + ' plan'
   $('plan-until').textContent = paid && b.plan_until ? `· renews or ends ${new Date(b.plan_until).toLocaleDateString()}` : ''
-  $('plan-usage').textContent = u.unlimited ? 'AI chats: no limit for site admins.'
+  const spend = b.site_spend == null ? '' : ` The site has spent $${b.site_spend.toFixed(2)} on AI this month`
+    + (b.site_budget ? ` of its $${b.site_budget} limit.` : '.')
+  $('plan-usage').textContent = u.unlimited ? 'AI chats: no limit for site admins.' + spend
     : `${u.chats} of ${u.chat_limit} AI chats used this month, and ${Math.min(100, Math.round(100 * u.tokens / u.token_limit))}% of the token allowance.`
   const offers = PLAN_OFFERS.filter(([k]) => b.links[k] && b.plan !== 'team' && !(b.plan === 'pro' && k.startsWith('pro')))
   $('plan-upgrade').replaceChildren(...(offers.length ? [make('p', 'modal-sub', 'Upgrade for more AI chats and storage:')] : []),

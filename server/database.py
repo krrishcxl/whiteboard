@@ -41,7 +41,15 @@ CREATE TABLE IF NOT EXISTS users (
     plan_until     TEXT,                        -- when a paid plan ends; none for no end
     plan_seats     INTEGER NOT NULL DEFAULT 1,  -- editors paid for, on the team plan
     stripe_customer      TEXT,                  -- who this account is at Stripe
-    stripe_subscription  TEXT                   -- the Stripe subscription behind the plan, if any
+    stripe_subscription  TEXT,                  -- the Stripe subscription behind the plan, if any
+    ai_blocked     INTEGER NOT NULL DEFAULT 0   -- an admin removed the AI chat: linking Google does not bring it back
+);
+
+-- Tokens the whole site used, by month, for its AI budget
+CREATE TABLE IF NOT EXISTS ai_spend (
+    month       TEXT PRIMARY KEY,
+    tokens_in   INTEGER NOT NULL DEFAULT 0,
+    tokens_out  INTEGER NOT NULL DEFAULT 0
 );
 
 -- AI chats and tokens each account used, by calendar month (UTC)
@@ -182,6 +190,8 @@ async def init_db() -> None:
             for col in ("plan TEXT NOT NULL DEFAULT 'free'", "plan_until TEXT", "plan_seats INTEGER NOT NULL DEFAULT 1",
                         "stripe_customer TEXT", "stripe_subscription TEXT"):
                 await db.execute(f"ALTER TABLE users ADD COLUMN {col}")
+        if "ai_blocked" not in columns:
+            await db.execute("ALTER TABLE users ADD COLUMN ai_blocked INTEGER NOT NULL DEFAULT 0")
         await db.execute("CREATE INDEX IF NOT EXISTS idx_users_stripe ON users(stripe_customer)")
         await db.commit()
 

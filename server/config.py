@@ -46,6 +46,12 @@ BACKUP_KEEP: int = int(os.getenv("BACKUP_KEEP") or 14)  # daily copies to keep; 
 # Turns on the chat panel and the endpoint behind it, which spends AI credit
 AI_ENABLED: bool = _flag("AI_ENABLED")
 AI_MODEL: str = os.getenv("WB_MODEL", "gpt-4o")
+# The most the whole site may spend on AI in a calendar month, in US dollars; 0 for no limit.
+# Reaching it pauses the chat for everyone but site admins until the next month
+AI_MONTHLY_BUDGET: float = float(os.getenv("AI_MONTHLY_BUDGET") or 50)
+# The model's prices in US dollars per million tokens, to work out what was spent. Defaults are gpt-4o's
+AI_PRICE_IN: float = float(os.getenv("AI_PRICE_IN") or 2.5)
+AI_PRICE_OUT: float = float(os.getenv("AI_PRICE_OUT") or 10)
 MAX_EVENTS_PER_BATCH: int = 500
 
 # Paid plans through Stripe. Without STRIPE_WEBHOOK_SECRET nobody can upgrade, and everyone is on Free

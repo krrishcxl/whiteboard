@@ -295,6 +295,8 @@ class BillingOut(BaseModel):
     usage: AIUsageOut
     links: dict[str, str]              # pro_monthly, pro_yearly, team_monthly, team_yearly: where to pay
     portal_url: Optional[str]          # where to change or cancel a subscription
+    site_spend: Optional[float] = None   # site admins only: the site's AI spending this month, US dollars
+    site_budget: Optional[float] = None  # and its limit; 0 for none
 
 
 # ---------- Auth ----------

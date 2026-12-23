@@ -139,11 +139,17 @@ async def user_for_identity(who: Identity, db: aiosqlite.Connection) -> Optional
 
 
 async def link_identity(user_id: str, who: Identity, db: aiosqlite.Connection) -> None:
-    """Raises IntegrityError if either side is already linked to something else."""
+    """Raises IntegrityError if either side is already linked to something else.
+
+    A verified email also turns on the AI chat, which the plan's limits then control,
+    unless a site admin has taken it away.
+    """
     await db.execute(
         "INSERT INTO identities (issuer, subject, user_id, email, created_at) VALUES (?, ?, ?, ?, ?)",
         (who.issuer, who.subject, user_id, who.email, datetime.now(timezone.utc).isoformat()),
     )
+    if who.email:
+        await db.execute("UPDATE users SET can_use_ai = 1 WHERE id = ? AND ai_blocked = 0", (user_id,))
 
 
 async def may_join(who: Identity, db: aiosqlite.Connection) -> bool:

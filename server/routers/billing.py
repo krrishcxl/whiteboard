@@ -21,7 +21,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from .. import plans
 from ..auth import User, get_current_user
 from ..config import (
-    STRIPE_LINKS, STRIPE_PORTAL_URL, STRIPE_PRO_PRODUCT, STRIPE_SECRET_KEY, STRIPE_TEAM_PRODUCT,
+    AI_MONTHLY_BUDGET, STRIPE_LINKS, STRIPE_PORTAL_URL, STRIPE_PRO_PRODUCT, STRIPE_SECRET_KEY, STRIPE_TEAM_PRODUCT,
     STRIPE_WEBHOOK_SECRET,
 )
 from ..database import get_db
@@ -45,6 +45,8 @@ async def billing(user: User = Depends(get_current_user), db: aiosqlite.Connecti
     return BillingOut(
         plan=acct["plan"], plan_until=acct["plan_until"], seats=acct["seats"], usage=usage_out(acct),
         links=links, portal_url=STRIPE_PORTAL_URL or None,
+        site_spend=round(await plans.site_spend(db), 2) if user.is_admin else None,
+        site_budget=AI_MONTHLY_BUDGET if user.is_admin else None,
     )
 
 

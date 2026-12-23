@@ -12,6 +12,8 @@ from typing import Optional
 
 import aiosqlite
 
+from .config import AI_MONTHLY_BUDGET, AI_PRICE_IN, AI_PRICE_OUT
+
 # Tokens are counted at about 3.5 characters each, the rate for the board's JSON
 CHARS_PER_TOKEN = 3.5
 
@@ -109,18 +111,42 @@ async def settle(user_id: str, used: Optional[tuple[int, int]], db: aiosqlite.Co
             "UPDATE ai_usage SET chats = MAX(chats - 1, 0) WHERE user_id = ? AND month = ?", (user_id, m)
         )
     else:
+        tin, tout = max(0, used[0]), max(0, used[1])
         await db.execute(
-            "UPDATE ai_usage SET tokens = tokens + ? WHERE user_id = ? AND month = ?",
-            (max(0, used[0]) + max(0, used[1]), user_id, m),
+            "UPDATE ai_usage SET tokens = tokens + ? WHERE user_id = ? AND month = ?", (tin + tout, user_id, m)
+        )
+        await db.execute(
+            "INSERT INTO ai_spend (month, tokens_in, tokens_out) VALUES (?, ?, ?) ON CONFLICT (month)"
+            " DO UPDATE SET tokens_in = tokens_in + excluded.tokens_in, tokens_out = tokens_out + excluded.tokens_out",
+            (m, tin, tout),
         )
     await db.commit()
 
 
-def limit_message(acct: dict) -> str:
-    lim: Limits = acct["limits"]
+async def site_spend(db: aiosqlite.Connection) -> float:
+    """What the whole site spent on AI this month, in US dollars, from the token counts and AI_PRICE_*."""
+    async with db.execute("SELECT tokens_in, tokens_out FROM ai_spend WHERE month = ?", (month(),)) as cur:
+        r = await cur.fetchone()
+    return (r[0] * AI_PRICE_IN + r[1] * AI_PRICE_OUT) / 1e6 if r else 0.0
+
+
+async def paused(db: aiosqlite.Connection) -> bool:
+    """True once this month's spending reaches AI_MONTHLY_BUDGET."""
+    return AI_MONTHLY_BUDGET > 0 and await site_spend(db) >= AI_MONTHLY_BUDGET
+
+
+def _next_month() -> str:
     now = datetime.now(timezone.utc)
     first = datetime(now.year + (now.month == 12), now.month % 12 + 1, 1)
-    reset = f"{first.day} {first.strftime('%B')}"
+    return f"{first.day} {first.strftime('%B')}"
+
+
+PAUSED_MESSAGE = "The AI chat is paused: this site has reached its AI spending limit for the month. It starts again on {}."
+
+
+def limit_message(acct: dict) -> str:
+    lim: Limits = acct["limits"]
+    reset = _next_month()
     what = (f"all {lim.chats} AI chats" if acct["chats"] >= lim.chats
             else "this month's AI allowance")
     more = " Upgrade for more." if acct["plan"] != "team" else ""

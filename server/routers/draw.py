@@ -58,6 +58,10 @@ async def draw(
 
     acct = await plans.account(client_id, db)
     lim: plans.Limits = acct["limits"]
+    if not acct["unlimited"] and await plans.paused(db):
+        raise HTTPException(status_code=503, detail={
+            "code": "AI_PAUSED", "message": plans.PAUSED_MESSAGE.format(plans._next_month()), "details": {},
+        })
     if not await plans.reserve(client_id, lim, acct["unlimited"], db):
         raise HTTPException(status_code=429, detail={
             "code": "AI_LIMIT", "message": plans.limit_message(acct),

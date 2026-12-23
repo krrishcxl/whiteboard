@@ -7,7 +7,7 @@ SECRET = "whsec_test_secret"
 os.environ.update(AI_ENABLED="true", DATABASE_PATH=d + "/a.db", BACKUP_KEEP="0", SECRET_KEY="x" * 40,
                   STRIPE_WEBHOOK_SECRET=SECRET, STRIPE_PRO_PRODUCT="prod_pro", STRIPE_TEAM_PRODUCT="prod_team",
                   STRIPE_LINK_PRO_MONTHLY="https://buy.stripe.com/test_pm", STRIPE_LINK_TEAM_YEARLY="https://buy.stripe.com/test_ty?x=1",
-                  STRIPE_PORTAL_URL="https://billing.stripe.com/p/login/test_x")
+                  STRIPE_PORTAL_URL="https://billing.stripe.com/p/login/test_x", AI_MONTHLY_BUDGET="1")
 W = str(__import__("pathlib").Path(__file__).resolve().parent.parent); sys.path.insert(0, W); os.chdir(W)
 # an account from before plans existed
 c = sqlite3.connect(d + "/a.db")
@@ -15,7 +15,8 @@ c.execute("CREATE TABLE users (id TEXT PRIMARY KEY, username TEXT UNIQUE NOT NUL
 c.execute("INSERT INTO users VALUES ('usr_old','oldtimer','',0,'2026-01-01')"); c.commit(); c.close()
 from fastapi.testclient import TestClient
 import server.main as M, server.routers.draw as D, server.routers.billing as BL, server.ai as AI, aiosqlite
-from server.auth import create_user
+from server.auth import create_user, create_user_for_identity, link_identity
+from server.oidc import Identity
 from server.models import ChatTurn
 
 P = [0, 0]
@@ -57,6 +58,26 @@ with TestClient(M.app, raise_server_exceptions=False) as t:
     board = {n: t.post("/api/v1/whiteboards", headers=H[n], json={"title": "B"}).json()["id"] for n in H}
     draw = lambda n, **k: t.post(f"/api/v1/whiteboards/{board[n]}/draw", headers=H[n], json={"prompt": "draw a cat", **k})
     bill = lambda n: t.get("/api/v1/billing", headers=H[n]).json()
+
+    # who gets the AI chat without asking an admin
+    ai_of = lambda name: q("SELECT can_use_ai FROM users WHERE username=?", name)[0][0]
+    async def google():
+        async with aiosqlite.connect(d + "/a.db") as db:
+            db.row_factory = aiosqlite.Row
+            await create_user_for_identity(Identity("https://accounts.google.com", "g1", "gina@gmail.com", "gmail.com", "Gina"), db)
+            await create_user_for_identity(Identity("https://idp.example", "x1", None, None, "Nomail"), db)
+            for n in ("pam", "bob"): await create_user(n, "test-password-1", db)
+            await db.execute("UPDATE users SET can_use_ai=0, ai_blocked=1 WHERE username='bob'")
+            for n, sub in (("pam", "g2"), ("bob", "g3")):
+                uid = (await (await db.execute("SELECT id FROM users WHERE username=?", (n,))).fetchone())[0]
+                await link_identity(uid, Identity("https://accounts.google.com", sub, f"{n}@gmail.com", "gmail.com", n), db)
+            await db.commit()
+    asyncio.run(google())
+    ok("signing up with Google gives the AI chat", ai_of("gina") == 1)
+    ok("but not without a verified email", ai_of("nomail") == 0)
+    ok("linking Google to a password account gives it", ai_of("pam") == 1)
+    ok("unless an admin took it away", ai_of("bob") == 0)
+    k = sqlite3.connect(d + "/a.db"); k.execute("UPDATE users SET can_use_ai=0 WHERE username='pam'"); k.commit(); k.close()
 
     b = bill("fran")
     ok("starts on Free with 30 chats", b["plan"] == "free" and b["usage"]["chat_limit"] == 30 and b["usage"]["chats"] == 0, b)
@@ -148,6 +169,18 @@ with TestClient(M.app, raise_server_exceptions=False) as t:
     hook({"id": "evt_6", "type": "customer.subscription.deleted", "data": {"object": {"id": "sub_2", "customer": "cus_1"}}})
     ok("but a plan an admin gave stays", plan_of("paula")[0] == "pro")
     ok("other notifications are accepted and ignored", hook({"id": "evt_7", "type": "invoice.paid", "data": {"object": {}}}).status_code == 200)
+
+    # the site's monthly budget ($1 here)
+    ok("admins see the site's AI spending", 0 < bill("boss")["site_spend"] < 1 and bill("boss")["site_budget"] == 1 and bill("tina").get("site_spend") is None, bill("boss"))
+    answer["used"] = (0, 100_000); r = draw("paula"); answer["used"] = (100, 50)
+    r = draw("paula"); e = r.json().get("error", {})
+    ok("reaching it pauses the chat", r.status_code == 503 and e.get("code") == "AI_PAUSED" and "spending limit" in e.get("message", ""), r.text)
+    ok("without using a chat", bill("paula")["usage"]["chats"] == 1)
+    ok("site admins can still use it", draw("boss").status_code == 200 and bill("boss")["site_spend"] >= 1)
+    r = A("PATCH", f"/users/{ids['erin']}", json={"can_use_ai": False})
+    ok("removing someone's AI chat blocks it for good", r.json()["can_use_ai"] is False and q("SELECT ai_blocked FROM users WHERE id=?", ids["erin"]) == [(1,)])
+    A("PATCH", f"/users/{ids['erin']}", json={"can_use_ai": True})
+    ok("and allowing it again lifts that", q("SELECT ai_blocked FROM users WHERE id=?", ids["erin"]) == [(0,)])
 
     BL.STRIPE_WEBHOOK_SECRET = ""
     ok("without Stripe set up, nobody can pay", bill("tina")["links"] == {} and hook({"id": "evt_8", "type": "x"}).status_code == 404)

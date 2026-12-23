@@ -124,7 +124,9 @@ async def update_user(
             await db.execute("UPDATE users SET disabled_at = NULL WHERE id = ?", (user_id,))
         await log("user.disable" if body.disabled else "user.enable")
     if body.can_use_ai is not None and body.can_use_ai != bool(row["can_use_ai"]):
-        await db.execute("UPDATE users SET can_use_ai = ? WHERE id = ?", (int(body.can_use_ai), user_id))
+        await db.execute(  # removing it also stops a newly linked Google account bringing it back
+            "UPDATE users SET can_use_ai = ?, ai_blocked = ? WHERE id = ?", (int(body.can_use_ai), int(not body.can_use_ai), user_id)
+        )
         await log("user.ai_on" if body.can_use_ai else "user.ai_off")
     if body.plan is not None:
         until = None

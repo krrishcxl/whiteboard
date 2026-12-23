@@ -83,7 +83,7 @@ async def _run(args: argparse.Namespace) -> None:
             raise ValueError(f"There is no user called {args.name}.")
         if args.command in ("allow-ai", "remove-ai"):
             allow = args.command == "allow-ai"
-            await db.execute("UPDATE users SET can_use_ai = ? WHERE id = ?", (int(allow), row["id"]))
+            await db.execute("UPDATE users SET can_use_ai = ?, ai_blocked = ? WHERE id = ?", (int(allow), int(not allow), row["id"]))
             await log_admin(db, None, "server console", "user.ai_on" if allow else "user.ai_off", "user", row["id"], row["username"])
             await db.commit()
             print(f"{row['username']} {'may now' if allow else 'may no longer'} use the AI chat.")
