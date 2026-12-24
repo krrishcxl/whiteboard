@@ -18,7 +18,10 @@ git -C "$ROOT" fetch -q origin
 echo "deploying $(git -C "$ROOT" log -1 --oneline origin/main)"
 
 S 'set -e; cd ~/whiteboard
-COUNT="import sqlite3; c=sqlite3.connect(\"/data/whiteboard.db\"); print(\"; \".join(f\"{t} {c.execute(f\"select count(*) from {t}\").fetchone()[0]}\" for t in (\"whiteboards\",\"events\",\"users\",\"identities\",\"members\",\"comments\",\"images\")))"
+if ! docker compose exec -T app python -c "import psycopg"; then
+  echo "This server still runs the SQLite version. Move its data first: see \"Moving from SQLite\" in the README"; exit 1
+fi
+COUNT="import os, psycopg; c=psycopg.connect(os.environ[\"DATABASE_URL\"]); print(\"; \".join(f\"{t} {c.execute(f\"select count(*) from {t}\").fetchone()[0]}\" for t in (\"whiteboards\",\"events\",\"users\",\"identities\",\"members\",\"comments\",\"images\")))"
 echo "before: $(docker compose exec -T app python -c "$COUNT")"
 docker compose exec -T app python -m server.admin backup
 if [ -n "$(git status --short --untracked-files=no)" ]; then echo "the server has local changes; stopping"; git status --short; exit 1; fi
@@ -27,8 +30,6 @@ docker compose up -d --build --wait --wait-timeout 120 2>&1 | tail -2
 echo "after:  $(docker compose exec -T app python -c "$COUNT")"
 docker compose ps --format "{{.Service}} {{.Status}}"
 docker compose logs app --since 5m | grep -iE "traceback|error" | head -5 || true
-sleep 12
-docker compose logs --no-log-prefix --since 2m litestream 2>/dev/null | grep -iE "error|warn" | head -3 || true
 echo "logs checked"' || { echo "DEPLOY FAILED on the server"; exit 1; }
 
 fail=0

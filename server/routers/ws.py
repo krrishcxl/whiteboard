@@ -5,12 +5,12 @@ import uuid
 from datetime import datetime, timezone
 from typing import Any, Optional
 
-import aiosqlite
+import psycopg
 from fastapi import APIRouter, HTTPException, Query, WebSocket, WebSocketDisconnect
 from pydantic import ValidationError
 
 from ..auth import read_token, user_for_token
-from ..config import DATABASE_PATH
+from ..database import open_db
 from ..db_helpers import get_whiteboard
 from ..models import EventsBatchIn
 from ..pubsub import ACCESS_CHANGED, pubsub
@@ -22,23 +22,17 @@ _PING_INTERVAL = 30  # seconds
 _SIGN_IN, _NO_BOARD = 4001, 4004  # close codes the browser acts on
 
 
-def _open_db() -> aiosqlite.Connection:
-    return aiosqlite.connect(DATABASE_PATH)
-
-
 async def _find_board(ref: str, user_id: str) -> Optional[dict[str, Any]]:
-    async with _open_db() as db:
-        db.row_factory = aiosqlite.Row
+    async with open_db() as db:
         try:
             return await get_whiteboard(ref, db, user_id)  # enforces visibility
-        except HTTPException:
+        except (HTTPException, psycopg.DataError):  # DataError: the address has a NUL in it
             return None
 
 
 async def _signed_out(websocket: WebSocket, token: str) -> bool:
     """Close the connection if this session has ended (signed out everywhere, or turned off)."""
-    async with _open_db() as db:
-        db.row_factory = aiosqlite.Row
+    async with open_db() as db:
         if await user_for_token(token, db):
             return False
     await websocket.close(code=_SIGN_IN, reason="sign in required")
@@ -47,8 +41,7 @@ async def _signed_out(websocket: WebSocket, token: str) -> bool:
 
 async def _close_gone(websocket: WebSocket, token: str) -> None:
     """The board is out of reach: say whether signing in again would help."""
-    async with _open_db() as db:
-        db.row_factory = aiosqlite.Row
+    async with open_db() as db:
         signed_in = await user_for_token(token, db)
     if signed_in:
         await websocket.close(code=_NO_BOARD, reason="no longer shared")
@@ -68,31 +61,34 @@ async def whiteboard_ws(
         await websocket.close(code=1008)
         return
 
-    # Accept first: a browser only sees the close code of an accepted connection
-    await websocket.accept()
-    async with _open_db() as db:
-        db.row_factory = aiosqlite.Row
+    async with open_db() as db:
         user = await user_for_token(token, db)
+    # A browser only sees the close code of an accepted connection, so accept even to refuse
     if not user:
+        await websocket.accept()
         await websocket.close(code=_SIGN_IN, reason="sign in required")
         return
     wb = await _find_board(id_or_slug, user.id)
     if not wb:  # or turned off just now
+        await websocket.accept()
         await _close_gone(websocket, token)
         return
 
     wb_id: str = wb["id"]
     if wb["owner_id"] != user.id:
-        async with _open_db() as db:
+        async with open_db() as db:
             await db.execute(
-                "INSERT OR REPLACE INTO visits (user_id, whiteboard_id, visited_at) VALUES (?, ?, ?)",
+                "INSERT INTO visits (user_id, whiteboard_id, visited_at) VALUES (%s, %s, %s)"
+                " ON CONFLICT (user_id, whiteboard_id) DO UPDATE SET visited_at = excluded.visited_at",
                 (user.id, wb_id, datetime.now(timezone.utc).isoformat()),
             )
             await db.commit()
     conn_id = uuid.uuid4().hex
-    # Listen before replaying, so nothing saved in between is missed
+    # Listen before accepting: the page loads the comments as soon as the connection opens, and
+    # would not hear of one added after that. Also before replaying, so no event is missed
     queue = pubsub.subscribe(wb_id)
     try:
+        await websocket.accept()
         # Signed out, turned off, or the board deleted or unshared since the checks above?
         # That news came before we listened, so look again
         if await _signed_out(websocket, token):
@@ -123,10 +119,9 @@ async def _serve(
     except (asyncio.TimeoutError, ValueError, TypeError):
         pass
 
-    async with _open_db() as db:
-        db.row_factory = aiosqlite.Row
+    async with open_db() as db:
         async with db.execute(
-            "SELECT * FROM events WHERE whiteboard_id = ? AND seq > ? ORDER BY seq ASC", (wb_id, since_seq)
+            "SELECT * FROM events WHERE whiteboard_id = %s AND seq > %s ORDER BY seq ASC", (wb_id, since_seq)
         ) as cur:
             missed = await cur.fetchall()
     replayed = since_seq
@@ -147,11 +142,10 @@ async def _serve(
     async def _save(raw: Any) -> None:
         try:
             batch = EventsBatchIn(events=raw)
-            async with _open_db() as db:
-                db.row_factory = aiosqlite.Row
+            async with open_db() as db:
                 wb = await get_whiteboard(wb_id, db, user_id, need="editor")
                 await append_events(wb_id, user_id, await check_events(batch.events, wb, user_id, db), db)
-        except ValidationError:
+        except (ValidationError, psycopg.DataError):
             await queue.put({"type": "error", "error": {"code": "INVALID_REQUEST", "message": "Invalid events."}})
         except HTTPException as exc:
             await queue.put({"type": "error", "error": exc.detail})

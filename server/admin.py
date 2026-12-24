@@ -17,12 +17,10 @@ import getpass
 import sys
 from datetime import datetime, timezone
 
-import aiosqlite
 
 from .auth import create_user, find_user, set_password
-from .backup import back_up
-from .config import DATABASE_PATH
-from .database import init_db
+from .backup import BackupError, back_up
+from .database import Db, init_db, standalone_db
 from .db_helpers import log_admin
 
 
@@ -35,10 +33,10 @@ def _ask_password(from_stdin: bool) -> str:
     return password
 
 
-async def _claim(user_id: str, db: aiosqlite.Connection) -> int:
+async def _claim(user_id: str, db: Db) -> int:
     """Give a user the boards whose owner is not an account (made before accounts existed)."""
     cur = await db.execute(
-        "UPDATE whiteboards SET owner_id = ? WHERE owner_id IS NULL OR owner_id NOT IN (SELECT id FROM users)",
+        "UPDATE whiteboards SET owner_id = %s WHERE owner_id IS NULL OR owner_id NOT IN (SELECT id FROM users)",
         (user_id,),
     )
     await db.commit()
@@ -46,12 +44,11 @@ async def _claim(user_id: str, db: aiosqlite.Connection) -> int:
 
 
 async def _run(args: argparse.Namespace) -> None:
-    await init_db()
     if args.command == "backup":
         print(f"Saved {back_up()}")
         return
-    async with aiosqlite.connect(DATABASE_PATH) as db:
-        db.row_factory = aiosqlite.Row
+    async with standalone_db() as db:
+        await init_db(db)
         if args.command == "list-users":
             async with db.execute(
                 "SELECT username, users.created_at, is_admin, disabled_at, COUNT(whiteboards.id) AS boards FROM users"
@@ -66,7 +63,7 @@ async def _run(args: argparse.Namespace) -> None:
             if email.count("@") != 1 or email[0] == "@" or email[-1] == "@":
                 raise ValueError("That is not an email address.")
             await db.execute(
-                "INSERT OR IGNORE INTO invites (email, created_at) VALUES (?, ?)",
+                "INSERT INTO invites (email, created_at) VALUES (%s, %s) ON CONFLICT DO NOTHING",
                 (email, datetime.now(timezone.utc).isoformat()),
             )
             await db.commit()
@@ -83,7 +80,7 @@ async def _run(args: argparse.Namespace) -> None:
             raise ValueError(f"There is no user called {args.name}.")
         if args.command in ("allow-ai", "remove-ai"):
             allow = args.command == "allow-ai"
-            await db.execute("UPDATE users SET can_use_ai = ?, ai_blocked = ? WHERE id = ?", (int(allow), int(not allow), row["id"]))
+            await db.execute("UPDATE users SET can_use_ai = %s, ai_blocked = %s WHERE id = %s", (int(allow), int(not allow), row["id"]))
             await log_admin(db, None, "server console", "user.ai_on" if allow else "user.ai_off", "user", row["id"], row["username"])
             await db.commit()
             print(f"{row['username']} {'may now' if allow else 'may no longer'} use the AI chat.")
@@ -92,11 +89,11 @@ async def _run(args: argparse.Namespace) -> None:
             make = args.command == "make-admin"
             if not make:
                 async with db.execute(
-                    "SELECT COUNT(*) FROM users WHERE is_admin = 1 AND disabled_at IS NULL AND id != ?", (row["id"],)
+                    "SELECT COUNT(*) FROM users WHERE is_admin = 1 AND disabled_at IS NULL AND id != %s", (row["id"],)
                 ) as cur:
                     if not (await cur.fetchone())[0]:
                         print(f"Note: no site admin is left. Make one with: python -m server.admin make-admin NAME")
-            await db.execute("UPDATE users SET is_admin = ? WHERE id = ?", (int(make), row["id"]))
+            await db.execute("UPDATE users SET is_admin = %s WHERE id = %s", (int(make), row["id"]))
             await log_admin(db, None, "server console", "user.admin" if make else "user.unadmin", "user", row["id"], row["username"])
             await db.commit()
             print(f"{row['username']} is {'now' if make else 'no longer'} a site admin.")
@@ -123,7 +120,7 @@ def main() -> None:
     sub.add_parser("backup")
     try:
         asyncio.run(_run(parser.parse_args()))
-    except ValueError as exc:
+    except (ValueError, BackupError) as exc:
         sys.exit(f"Error: {exc}")
 
 

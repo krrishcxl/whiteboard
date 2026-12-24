@@ -6,6 +6,7 @@ After that, subscription changes find the account by its Stripe customer.
 """
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import hmac
 import json
@@ -14,7 +15,6 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Optional
 from urllib.parse import urlencode
 
-import aiosqlite
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Request
 
@@ -24,7 +24,7 @@ from ..config import (
     STRIPE_LINKS, STRIPE_PORTAL_URL, STRIPE_PRO_PRODUCT, STRIPE_SECRET_KEY, STRIPE_TEAM_PRODUCT,
     STRIPE_WEBHOOK_SECRET,
 )
-from ..database import get_db
+from ..database import Db, Row, WithDb
 from ..db_helpers import log_admin
 from ..models import BillingOut
 from .draw import usage_out
@@ -34,10 +34,11 @@ router = APIRouter(prefix="/billing", tags=["billing"])
 _TOLERANCE = 300          # seconds a notification's signature stays good
 _GRACE = timedelta(days=3)  # a renewal payment may arrive a little after the period ends
 _ACTIVE = {"active", "trialing", "past_due"}
+_one_at_a_time = asyncio.Lock()
 
 
 @router.get("", response_model=BillingOut)
-async def billing(user: User = Depends(get_current_user), db: aiosqlite.Connection = Depends(get_db)) -> BillingOut:
+async def billing(user: User = Depends(get_current_user), db: Db = WithDb) -> BillingOut:
     """The account's plan, this month's AI use, and where to upgrade or manage the plan."""
     acct = await plans.account(user.id, db)
     ref = urlencode({"client_reference_id": user.id})
@@ -84,16 +85,16 @@ def _plan_for(product: Any) -> Optional[str]:
     return {STRIPE_PRO_PRODUCT: "pro", STRIPE_TEAM_PRODUCT: "team"}.get(product) if product else None
 
 
-async def _account_for(field: str, value: Any, db: aiosqlite.Connection) -> Optional[aiosqlite.Row]:
+async def _account_for(field: str, value: Any, db: Db) -> Optional[Row]:
     if not isinstance(value, str) or not value:
         return None
     async with db.execute(
-        f"SELECT id, username, plan, stripe_subscription FROM users WHERE {field} = ?", (value,)
+        f"SELECT id, username, plan, stripe_subscription FROM users WHERE {field} = %s", (value,)
     ) as cur:
         return await cur.fetchone()
 
 
-async def _apply(account: aiosqlite.Row, sub: dict[str, Any], db: aiosqlite.Connection) -> None:
+async def _apply(account: Row, sub: dict[str, Any], db: Db) -> None:
     """Set the account's plan from a subscription."""
     items = (sub.get("items") or {}).get("data") or []
     if not items:
@@ -108,13 +109,13 @@ async def _apply(account: aiosqlite.Row, sub: dict[str, Any], db: aiosqlite.Conn
         end = sub.get("current_period_end") or item.get("current_period_end")
         until = (datetime.fromtimestamp(end, timezone.utc) + _GRACE).isoformat() if end else None
         await db.execute(
-            "UPDATE users SET plan = ?, plan_until = ?, plan_seats = ?, stripe_subscription = ? WHERE id = ?",
+            "UPDATE users SET plan = %s, plan_until = %s, plan_seats = %s, stripe_subscription = %s WHERE id = %s",
             (plan, until, int(item.get("quantity") or 1), sub.get("id"), account["id"]),
         )
         detail = f"{plan} until {until[:10]}" if until else plan
     elif ours:  # ended. A plan given another way, such as by an admin, is left alone
         await db.execute(
-            "UPDATE users SET plan = 'free', plan_until = NULL, plan_seats = 1, stripe_subscription = NULL WHERE id = ?",
+            "UPDATE users SET plan = 'free', plan_until = NULL, plan_seats = 1, stripe_subscription = NULL WHERE id = %s",
             (account["id"],),
         )
         detail = f"free: subscription {sub.get('status')}"
@@ -124,7 +125,7 @@ async def _apply(account: aiosqlite.Row, sub: dict[str, Any], db: aiosqlite.Conn
 
 
 @router.post("/stripe", status_code=200)
-async def stripe_webhook(request: Request, db: aiosqlite.Connection = Depends(get_db)) -> dict[str, bool]:
+async def stripe_webhook(request: Request, db: Db = WithDb) -> dict[str, bool]:
     """Stripe's notifications about checkouts and subscriptions. Set this address as a webhook in Stripe."""
     if not STRIPE_WEBHOOK_SECRET:
         raise HTTPException(status_code=404, detail="Not Found")
@@ -132,30 +133,43 @@ async def stripe_webhook(request: Request, db: aiosqlite.Connection = Depends(ge
     if not verify(payload, request.headers.get("stripe-signature", ""), STRIPE_WEBHOOK_SECRET):
         raise HTTPException(status_code=400, detail={"code": "BAD_SIGNATURE", "message": "Signature check failed.", "details": {}})
     event = json.loads(payload)
+    # One at a time: otherwise what Stripe said earlier could be saved over what it said later
+    async with _one_at_a_time:
+        await _handle(event, db)
+    return {"received": True}
+
+
+async def _handle(event: dict[str, Any], db: Db) -> None:
+    async with db.execute("SELECT 1 FROM stripe_events WHERE id = %s", (event.get("id"),)) as cur:
+        if await cur.fetchone():
+            return  # handled before
+    obj = (event.get("data") or {}).get("object") or {}
+    kind = event.get("type", "")
+    checkout = kind == "checkout.session.completed"
+    field, value, sub_id = None, None, None
+    if checkout and obj.get("customer"):
+        field, value, sub_id = "id", obj.get("client_reference_id"), obj.get("subscription")
+    elif kind.startswith("customer.subscription."):
+        field, value, sub_id = "stripe_customer", obj.get("customer"), obj["id"]
+
+    # Stripe can be slow, so ask without a connection. If it fails nothing is saved, not even that
+    # this notification came, and Stripe sends it again later
+    sub = None
+    if field and sub_id and await _account_for(field, value, db):
+        await db.release()
+        sub = await fetch_subscription(sub_id) or (None if checkout else obj)
+
+    await db.release()
     cur = await db.execute(
-        "INSERT OR IGNORE INTO stripe_events (id, received_at) VALUES (?, ?)",
+        "INSERT INTO stripe_events (id, received_at) VALUES (%s, %s) ON CONFLICT DO NOTHING",
         (event.get("id"), datetime.now(timezone.utc).isoformat()),
     )
     if cur.rowcount == 0:
-        return {"received": True}  # handled before
-    obj = (event.get("data") or {}).get("object") or {}
-    kind = event.get("type", "")
-    try:
-        if kind == "checkout.session.completed":
-            account = await _account_for("id", obj.get("client_reference_id"), db)
-            if account and obj.get("customer"):
-                await db.execute("UPDATE users SET stripe_customer = ? WHERE id = ?", (obj["customer"], account["id"]))
-                if obj.get("subscription"):
-                    sub = await fetch_subscription(obj["subscription"])
-                    if sub:
-                        await _apply(account, sub, db)
-        elif kind.startswith("customer.subscription."):
-            account = await _account_for("stripe_customer", obj.get("customer"), db)
-            if account:
-                sub = await fetch_subscription(obj["id"]) or obj
-                await _apply(account, sub, db)
-    except Exception:
-        await db.rollback()  # Stripe sends it again later
-        raise
+        return
+    account = await _account_for(field, value, db) if field else None  # as it is now
+    if account:
+        if checkout:
+            await db.execute("UPDATE users SET stripe_customer = %s WHERE id = %s", (obj["customer"], account["id"]))
+        if sub:
+            await _apply(account, sub, db)
     await db.commit()
-    return {"received": True}

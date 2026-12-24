@@ -10,9 +10,9 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Optional
 
-import aiosqlite
 
 from . import settings
+from .database import Db
 
 # Tokens are counted at about 3.5 characters each, the rate for the board's JSON
 CHARS_PER_TOKEN = 3.5
@@ -57,11 +57,11 @@ def current_plan(plan: Optional[str], until: Optional[str], now: Optional[dateti
     return plan
 
 
-async def account(user_id: str, db: aiosqlite.Connection) -> dict:
+async def account(user_id: str, db: Db) -> dict:
     """The account's plan, limits and this month's use."""
     async with db.execute(
         "SELECT u.is_admin, u.plan, u.plan_until, u.plan_seats, u.stripe_customer, a.chats, a.tokens"
-        " FROM users u LEFT JOIN ai_usage a ON a.user_id = u.id AND a.month = ? WHERE u.id = ?",
+        " FROM users u LEFT JOIN ai_usage a ON a.user_id = u.id AND a.month = %s WHERE u.id = %s",
         (month(), user_id),
     ) as cur:
         r = await cur.fetchone()
@@ -79,7 +79,7 @@ async def account(user_id: str, db: aiosqlite.Connection) -> dict:
     }
 
 
-async def reserve(user_id: str, limits: Limits, unlimited: bool, db: aiosqlite.Connection) -> bool:
+async def reserve(user_id: str, limits: Limits, unlimited: bool, db: Db) -> bool:
     """Count one chat now, before the model is asked, unless the month's allowance is used up.
 
     Counting first means two chats sent at once cannot both slip under the limit.
@@ -87,51 +87,52 @@ async def reserve(user_id: str, limits: Limits, unlimited: bool, db: aiosqlite.C
     m = month()
     if unlimited:
         await db.execute(
-            "INSERT INTO ai_usage (user_id, month, chats, tokens) VALUES (?, ?, 1, 0)"
-            " ON CONFLICT (user_id, month) DO UPDATE SET chats = chats + 1",
+            "INSERT INTO ai_usage (user_id, month, chats, tokens) VALUES (%s, %s, 1, 0)"
+            " ON CONFLICT (user_id, month) DO UPDATE SET chats = ai_usage.chats + 1",
             (user_id, m),
         )
         await db.commit()
         return True
     cur = await db.execute(
-        "INSERT INTO ai_usage (user_id, month, chats, tokens) VALUES (?, ?, 1, 0)"
-        " ON CONFLICT (user_id, month) DO UPDATE SET chats = chats + 1"
-        " WHERE ai_usage.chats < ? AND ai_usage.tokens < ?",
+        "INSERT INTO ai_usage (user_id, month, chats, tokens) VALUES (%s, %s, 1, 0)"
+        " ON CONFLICT (user_id, month) DO UPDATE SET chats = ai_usage.chats + 1"
+        " WHERE ai_usage.chats < %s AND ai_usage.tokens < %s",
         (user_id, m, limits.chats, limits.tokens),
     )
     await db.commit()
     return cur.rowcount > 0
 
 
-async def settle(user_id: str, used: Optional[tuple[int, int]], db: aiosqlite.Connection) -> None:
+async def settle(user_id: str, used: Optional[tuple[int, int]], db: Db) -> None:
     """Add the tokens a chat used. With no answer from the model at all, give the chat back."""
     m = month()
     if used is None:
         await db.execute(
-            "UPDATE ai_usage SET chats = MAX(chats - 1, 0) WHERE user_id = ? AND month = ?", (user_id, m)
+            "UPDATE ai_usage SET chats = GREATEST(chats - 1, 0) WHERE user_id = %s AND month = %s", (user_id, m)
         )
     else:
         tin, tout = max(0, used[0]), max(0, used[1])
         await db.execute(
-            "UPDATE ai_usage SET tokens = tokens + ? WHERE user_id = ? AND month = ?", (tin + tout, user_id, m)
+            "UPDATE ai_usage SET tokens = tokens + %s WHERE user_id = %s AND month = %s", (tin + tout, user_id, m)
         )
         await db.execute(
-            "INSERT INTO ai_spend (month, tokens_in, tokens_out) VALUES (?, ?, ?) ON CONFLICT (month)"
-            " DO UPDATE SET tokens_in = tokens_in + excluded.tokens_in, tokens_out = tokens_out + excluded.tokens_out",
+            "INSERT INTO ai_spend (month, tokens_in, tokens_out) VALUES (%s, %s, %s) ON CONFLICT (month)"
+            " DO UPDATE SET tokens_in = ai_spend.tokens_in + excluded.tokens_in,"
+            " tokens_out = ai_spend.tokens_out + excluded.tokens_out",
             (m, tin, tout),
         )
     await db.commit()
 
 
-async def site_spend(db: aiosqlite.Connection) -> float:
+async def site_spend(db: Db) -> float:
     """What the whole site spent on AI this month, in US dollars, from the token counts and the model's prices."""
-    async with db.execute("SELECT tokens_in, tokens_out FROM ai_spend WHERE month = ?", (month(),)) as cur:
+    async with db.execute("SELECT tokens_in, tokens_out FROM ai_spend WHERE month = %s", (month(),)) as cur:
         r = await cur.fetchone()
     pin, pout = settings.prices()
     return (r[0] * pin + r[1] * pout) / 1e6 if r else 0.0
 
 
-async def paused(db: aiosqlite.Connection) -> bool:
+async def paused(db: Db) -> bool:
     """True once this month's spending reaches the site's monthly AI budget."""
     limit = settings.budget()
     return limit > 0 and await site_spend(db) >= limit

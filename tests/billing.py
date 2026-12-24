@@ -1,28 +1,24 @@
 """Plans, AI chat limits and Stripe's notifications."""
-import os, sys, tempfile, asyncio, sqlite3, json, time, hmac, hashlib
+import os, sys, tempfile, asyncio, json, time, hmac, hashlib
 from datetime import datetime, timedelta, timezone
 d = tempfile.mkdtemp(prefix="wb-test-"); __import__("atexit").register(__import__("shutil").rmtree, d, True)
-os.environ["WB_SKIP_DOTENV"] = "1"
+import harness as cdp
 SECRET = "whsec_test_secret"
-os.environ.update(AI_ENABLED="true", DATABASE_PATH=d + "/a.db", BACKUP_KEEP="0", SECRET_KEY="x" * 40,
+os.environ.update(AI_ENABLED="true", DATABASE_URL=cdp.new_db(), DATA_DIR=d, BACKUP_KEEP="0", SECRET_KEY="x" * 40,
                   STRIPE_WEBHOOK_SECRET=SECRET, STRIPE_PRO_PRODUCT="prod_pro", STRIPE_TEAM_PRODUCT="prod_team",
                   STRIPE_LINK_PRO_MONTHLY="https://buy.stripe.com/test_pm", STRIPE_LINK_TEAM_YEARLY="https://buy.stripe.com/test_ty?x=1",
                   STRIPE_PORTAL_URL="https://billing.stripe.com/p/login/test_x", AI_MONTHLY_BUDGET="1")
 W = str(__import__("pathlib").Path(__file__).resolve().parent.parent); sys.path.insert(0, W); os.chdir(W)
-# an account from before plans existed
-c = sqlite3.connect(d + "/a.db")
-c.execute("CREATE TABLE users (id TEXT PRIMARY KEY, username TEXT UNIQUE NOT NULL, password_hash TEXT NOT NULL, token_version INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL)")
-c.execute("INSERT INTO users VALUES ('usr_old','oldtimer','',0,'2026-01-01')"); c.commit(); c.close()
 from fastapi.testclient import TestClient
-import server.main as M, server.routers.draw as D, server.routers.billing as BL, server.ai as AI, aiosqlite
+import server.main as M, server.routers.draw as D, server.routers.billing as BL, server.ai as AI
+from server.database import standalone_db
 from server.auth import create_user, create_user_for_identity, link_identity
 from server.oidc import Identity
 from server.models import ChatTurn
 
 P = [0, 0]
 def ok(n, c, i=""): P[0] += bool(c); P[1] += 1; print("PASS" if c else "FAIL", n, "" if c else str(i)[:400], flush=True)
-def q(sql, *a):
-    k = sqlite3.connect(d + "/a.db"); r = k.execute(sql, a).fetchall(); k.commit(); k.close(); return r
+def q(sql, *a): return cdp.sql(sql, *a, db=os.environ["DATABASE_URL"])
 
 seen = {}; answer = {"used": (100, 50), "err": None}
 async def fake(prompt, max_out=0):
@@ -45,10 +41,10 @@ def sub(sid, product, status="active", qty=1, days=30):
     return {"id": sid, "status": status, "customer": "cus_1", "items": {"data": [{"price": {"product": product}, "quantity": qty, "current_period_end": end}]}}
 
 with TestClient(M.app, raise_server_exceptions=False) as t:
-    ok("old accounts start on Free", q("SELECT plan, plan_seats FROM users WHERE id='usr_old'") == [("free", 1)])
+    q("INSERT INTO users (id, username, password_hash, created_at) VALUES ('usr_old','oldtimer','','2026-01-01')")
+    ok("accounts start on Free", q("SELECT plan, plan_seats FROM users WHERE id='usr_old'") == [("free", 1)])
     async def mk():
-        async with aiosqlite.connect(d + "/a.db") as db:
-            db.row_factory = aiosqlite.Row
+        async with standalone_db() as db:
             for n in ("fran", "tina", "erin", "boss", "paula"): await create_user(n, "test-password-1", db)
             await db.execute("UPDATE users SET can_use_ai=1"); await db.execute("UPDATE users SET is_admin=1 WHERE username='boss'"); await db.commit()
     asyncio.run(mk())
@@ -60,16 +56,15 @@ with TestClient(M.app, raise_server_exceptions=False) as t:
     bill = lambda n: t.get("/api/v1/billing", headers=H[n]).json()
 
     # who gets the AI chat without asking an admin
-    ai_of = lambda name: q("SELECT can_use_ai FROM users WHERE username=?", name)[0][0]
+    ai_of = lambda name: q("SELECT can_use_ai FROM users WHERE username=%s", name)[0][0]
     async def google():
-        async with aiosqlite.connect(d + "/a.db") as db:
-            db.row_factory = aiosqlite.Row
+        async with standalone_db() as db:
             await create_user_for_identity(Identity("https://accounts.google.com", "g1", "gina@gmail.com", "gmail.com", "Gina"), db)
             await create_user_for_identity(Identity("https://idp.example", "x1", None, None, "Nomail"), db)
             for n in ("pam", "bob"): await create_user(n, "test-password-1", db)
             await db.execute("UPDATE users SET can_use_ai=0, ai_blocked=1 WHERE username='bob'")
             for n, sub in (("pam", "g2"), ("bob", "g3")):
-                uid = (await (await db.execute("SELECT id FROM users WHERE username=?", (n,))).fetchone())[0]
+                uid = (await (await db.execute("SELECT id FROM users WHERE username=%s", (n,))).fetchone())[0]
                 await link_identity(uid, Identity("https://accounts.google.com", sub, f"{n}@gmail.com", "gmail.com", n), db)
             await db.commit()
     asyncio.run(google())
@@ -77,7 +72,7 @@ with TestClient(M.app, raise_server_exceptions=False) as t:
     ok("but not without a verified email", ai_of("nomail") == 0)
     ok("linking Google to a password account gives it", ai_of("pam") == 1)
     ok("unless an admin took it away", ai_of("bob") == 0)
-    k = sqlite3.connect(d + "/a.db"); k.execute("UPDATE users SET can_use_ai=0 WHERE username='pam'"); k.commit(); k.close()
+    q("UPDATE users SET can_use_ai=0 WHERE username='pam'")
 
     b = bill("fran")
     ok("starts on Free with 30 chats", b["plan"] == "free" and b["usage"]["chat_limit"] == 30 and b["usage"]["chats"] == 0, b)
@@ -91,7 +86,7 @@ with TestClient(M.app, raise_server_exceptions=False) as t:
     for _ in range(29): draw("fran")
     r = draw("fran"); e = r.json().get("error", {})
     ok("the 31st chat is refused", r.status_code == 429 and e.get("code") == "AI_LIMIT" and "all 30 AI chats" in e.get("message", "") and e["details"]["usage"]["chats"] == 30, r.text)
-    ok("and was not counted", bill("fran")["usage"]["chats"] == 30 and q("SELECT chats FROM ai_usage WHERE user_id=?", ids["fran"]) == [(30,)])
+    ok("and was not counted", bill("fran")["usage"]["chats"] == 30 and q("SELECT chats FROM ai_usage WHERE user_id=%s", ids["fran"]) == [(30,)])
 
     answer["used"] = (100_000, 60_000); draw("tina"); answer["used"] = (100, 50)
     r = draw("tina"); ok("the token allowance also stops chats", r.status_code == 429 and "allowance" in r.json()["error"]["message"], r.text)
@@ -126,7 +121,7 @@ with TestClient(M.app, raise_server_exceptions=False) as t:
     b = bill("fran"); ok("which raises the limit", b["plan"] == "pro" and b["usage"]["chat_limit"] == 100 and draw("fran").status_code == 200, b)
     ok("pro answers may be longer", seen["max_out"] == 16000)
     ok("people are listed with plan and chats", {u["username"]: (u["plan"], u["ai_chats"]) for u in A("GET", "/users").json()["data"]}["fran"] == ("pro", 31))
-    q("UPDATE users SET plan_until='2020-01-01T00:00:00+00:00' WHERE id=?", ids["fran"])
+    q("UPDATE users SET plan_until='2020-01-01T00:00:00+00:00' WHERE id=%s", ids["fran"])
     ok("a plan past its end is Free", bill("fran")["plan"] == "free" and draw("fran").status_code == 429)
     ok("dates must be dates", A("PATCH", f"/users/{ids['fran']}", json={"plan": "pro", "plan_until": "soon"}).status_code == 400)
     ok("only admins set plans", t.patch(f"/api/v1/admin/users/{ids['fran']}", headers=H["tina"], json={"plan": "team"}).status_code == 403)
@@ -136,7 +131,7 @@ with TestClient(M.app, raise_server_exceptions=False) as t:
     def hook(ev, sig=None, raw=None):
         body = raw or json.dumps(ev).encode()
         return t.post("/api/v1/billing/stripe", content=body, headers={"Stripe-Signature": sig or sign(body), "Content-Type": "application/json"})
-    plan_of = lambda n: q("SELECT plan, plan_seats, stripe_customer, stripe_subscription FROM users WHERE id=?", ids[n])[0]
+    plan_of = lambda n: q("SELECT plan, plan_seats, stripe_customer, stripe_subscription FROM users WHERE id=%s", ids[n])[0]
     paid = {"id": "evt_1", "type": "checkout.session.completed", "data": {"object": {"client_reference_id": ids["paula"], "customer": "cus_1", "subscription": "sub_1"}}}
     ok("unsigned notifications are refused", hook(paid, sig="t=1,v1=00").status_code == 400 and plan_of("paula")[0] == "free")
     ok("so are ones signed with another secret", hook(paid, sig=sign(json.dumps(paid).encode(), secret="whsec_other")).status_code == 400)
@@ -149,9 +144,9 @@ with TestClient(M.app, raise_server_exceptions=False) as t:
     end = datetime.fromisoformat(b["plan_until"]); want = datetime.now(timezone.utc) + timedelta(days=33)
     ok("until the period ends, plus 3 days' grace", abs((end - want).total_seconds()) < 120, b["plan_until"])
     ok("and the activity log says Stripe did it", any(r["action"] == "user.plan" and r["actor_name"] == "Stripe" and r["target_name"] == "paula" for r in A("GET", "/log").json()["data"]))
-    n_log = len(A("GET", "/log").json()["data"]); q("UPDATE users SET plan='free' WHERE id=?", ids["paula"])
+    n_log = len(A("GET", "/log").json()["data"]); q("UPDATE users SET plan='free' WHERE id=%s", ids["paula"])
     ok("the same notification twice is handled once", hook(paid).status_code == 200 and plan_of("paula")[0] == "free" and len(A("GET", "/log").json()["data"]) == n_log)
-    q("UPDATE users SET plan='pro' WHERE id=?", ids["paula"])
+    q("UPDATE users SET plan='pro' WHERE id=%s", ids["paula"])
 
     subs["sub_1"] = sub("sub_1", "prod_team", qty=4)
     hook({"id": "evt_2", "type": "customer.subscription.updated", "data": {"object": {"id": "sub_1", "customer": "cus_1"}}})
@@ -178,9 +173,9 @@ with TestClient(M.app, raise_server_exceptions=False) as t:
     ok("without using a chat", bill("paula")["usage"]["chats"] == 1)
     ok("site admins can still use it", draw("boss").status_code == 200 and bill("boss")["site_spend"] >= 1)
     r = A("PATCH", f"/users/{ids['erin']}", json={"can_use_ai": False})
-    ok("removing someone's AI chat blocks it for good", r.json()["can_use_ai"] is False and q("SELECT ai_blocked FROM users WHERE id=?", ids["erin"]) == [(1,)])
+    ok("removing someone's AI chat blocks it for good", r.json()["can_use_ai"] is False and q("SELECT ai_blocked FROM users WHERE id=%s", ids["erin"]) == [(1,)])
     A("PATCH", f"/users/{ids['erin']}", json={"can_use_ai": True})
-    ok("and allowing it again lifts that", q("SELECT ai_blocked FROM users WHERE id=?", ids["erin"]) == [(0,)])
+    ok("and allowing it again lifts that", q("SELECT ai_blocked FROM users WHERE id=%s", ids["erin"]) == [(0,)])
 
     # AI settings from the web page
     import server.routers.admin as AD, server.settings as ST

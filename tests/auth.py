@@ -1,4 +1,4 @@
-import harness as cdp, asyncio, json, os, requests, sqlite3, stat, subprocess, time, jwt, websockets, glob, socket
+import harness as cdp, asyncio, json, os, requests, stat, subprocess, time, jwt, websockets, glob, socket
 cdp.use_port(55682)
 P="55682"; H="127.0.0.1:"+P; B=f"http://{H}/api/v1"; PW="test-password-1"; PY=cdp.PYTHON
 cdp.CTL["nologin"]=True
@@ -6,7 +6,7 @@ def ok(n,c,i=""): print("PASS" if c else "FAIL",n,i if not c or i else "")
 def tk(u,p=PW,b=B): return requests.post(b+"/auth/token",json={"username":u,"password":p})
 def hd(u): return {"Authorization":"Bearer "+tk(u).json()["token"]}
 def el(i): return {"type":"element.create","payload":{"element_id":i,"type":"stroke","data":{"points":[[1,1]]}}}
-def admin(*a,db,inp=None): return subprocess.run([PY,"-W","ignore","-m","server.admin",*a],cwd=cdp.ROOT,env={**os.environ,"DATABASE_PATH":db},input=inp,text=True,capture_output=True)
+def admin(*a,inp=None): return subprocess.run([PY,"-W","ignore","-m","server.admin",*a],cwd=cdp.ROOT,env=cdp.env(),input=inp,text=True,capture_output=True)
 async def recv(w,kind,t=5):
     while True:
         m=json.loads(await asyncio.wait_for(w.recv(),t))
@@ -17,7 +17,7 @@ async def closed(w):
     except websockets.ConnectionClosed as e: return e.rcvd.code if e.rcvd else None
 def conn(i,h,**k): return websockets.connect(f"ws://{H}/api/v1/whiteboards/{i}/ws",additional_headers=h,close_timeout=1,**k)  # leaving a busy board need not wait 10 s
 async def t(c):
-    db=cdp.CTL["db"]; o,x=hd("owner"),hd("other")
+    o,x=hd("owner"),hd("other")
     new=lambda v,h=o: requests.post(B+"/whiteboards",headers=h,json={"title":v,"visibility":v}).json()
     # sign in
     ok("no token refused",requests.get(B+"/whiteboards").status_code==401)
@@ -70,18 +70,20 @@ async def t(c):
     stop=True; n=await job; ok("no gaps or repeats when joining a busy board",gaps==0,f"{gaps} of 25 bad, {n} events")
     # process lock, backups, admin
     q=socket.socket(); q.bind(("127.0.0.1",0)); fp=str(q.getsockname()[1]); q.close()
-    sv=lambda env,port=fp: subprocess.Popen([PY,"-W","ignore","-m","uvicorn","server.main:app","--port",port],cwd=cdp.ROOT,env={**os.environ,**env},stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True)
-    second=sv({"DATABASE_PATH":db}); out,_=await asyncio.to_thread(second.communicate,None,40); ok("second process refused",second.returncode!=0 and "Another server is already using" in out); ok("first keeps running",requests.get(f"http://{H}/health").status_code==200)
-    bd=os.path.dirname(db)+"/backups"; f=glob.glob(bd+"/*.db"); ok("daily backup made, private",len(f)==1 and stat.S_IMODE(os.stat(f[0]).st_mode)==0o600)
-    for _ in range(16): r=await asyncio.to_thread(admin,"backup",db=db)
-    f=sorted(glob.glob(bd+"/*")); cnt=sqlite3.connect(f[-1]).execute("select count(*) from whiteboards").fetchone()[0]; ok("backups complete and limited to 14",len(f)==14 and cnt==sqlite3.connect(db).execute("select count(*) from whiteboards").fetchone()[0],(len(f),cnt))
-    d=sqlite3.connect(db); d.execute("insert into whiteboards(id,slug,title,created_at,updated_at,owner_id) values('wb_old','old','Old','2026','2026','user-abc')"); d.commit(); d.close()
-    r=admin("create-user","Newbie","--password-stdin","--claim-boards",db=db,inp=PW+"\n"); ok("admin creates user and claims boards","now owns 1 existing" in r.stdout and ids(hd("newbie"))=={"wb_old",pb["id"]},r.stdout+r.stderr)
-    e4=([admin(*a,db=db,inp=i).stderr.strip() for a,i in ((("create-user","newbie","--password-stdin"),PW),(("create-user","a b","--password-stdin"),PW),(("create-user","okname","--password-stdin"),"short"),(("claim-boards","ghost"),None))]); ok("admin errors",all(m.startswith("Error: ") and "\n" not in m for m in e4),e4)
+    sv=lambda env,port=fp: subprocess.Popen([PY,"-W","ignore","-m","uvicorn","server.main:app","--port",port],cwd=cdp.ROOT,env=env,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True)
+    second=sv(cdp.env()); out,_=await asyncio.to_thread(second.communicate,None,40); ok("second process refused",second.returncode!=0 and "Another server is already using" in out); ok("first keeps running",requests.get(f"http://{H}/health").status_code==200)
+    bd=cdp.CTL["data"]+"/backups"; await asyncio.to_thread(cdp.wait,lambda: glob.glob(bd+"/*.dump")[0]); f=glob.glob(bd+"/*"); ok("daily backup made, private",len(f)==1 and stat.S_IMODE(os.stat(f[0]).st_mode)==0o600)
+    for _ in range(16): r=await asyncio.to_thread(admin,"backup")
+    f=sorted(glob.glob(bd+"/*")); back=cdp.new_db(); r=subprocess.run(["pg_restore","--no-owner","--exit-on-error","-d",back,f[-1]],capture_output=True,text=True)
+    names=[n for n, in cdp.sql("select table_name from information_schema.tables where table_schema='public' order by 1")]; same=[n for n in names if sorted(map(repr,cdp.sql(f"select * from {n}")))==sorted(map(repr,cdp.sql(f"select * from {n}",db=back)))]
+    ok("backups limited to 14, and one restores in full",len(f)==14 and r.returncode==0 and same==names and len(names)==14,(len(f),r.stderr,set(names)-set(same)))
+    cdp.sql("insert into whiteboards(id,slug,title,created_at,updated_at,owner_id) values('wb_old','old','Old','2026','2026','user-abc')")
+    r=admin("create-user","Newbie","--password-stdin","--claim-boards",inp=PW+"\n"); ok("admin creates user and claims boards","now owns 1 existing" in r.stdout and ids(hd("newbie"))=={"wb_old",pb["id"]},r.stdout+r.stderr)
+    e4=([admin(*a,inp=i).stderr.strip() for a,i in ((("create-user","newbie","--password-stdin"),PW),(("create-user","a b","--password-stdin"),PW),(("create-user","okname","--password-stdin"),"short"),(("claim-boards","ghost"),None))]); ok("admin errors",all(m.startswith("Error: ") and "\n" not in m for m in e4),e4)
     # https
-    e={"REQUIRE_HTTPS":"true","DATABASE_PATH":os.path.dirname(db)+"/h/t.db","SECRET_KEY":""}
+    hs=cdp.new_db(); e={**cdp.env(hs,cdp.CTL["data"]+"/h"),"REQUIRE_HTTPS":"true","SECRET_KEY":""}
     z=sv(e); out,_=await asyncio.to_thread(z.communicate,None,40); ok("production refuses to start without SECRET_KEY",z.returncode!=0 and "Set SECRET_KEY" in out)
-    cdp.mkusers(e["DATABASE_PATH"],("tester",)); e["SECRET_KEY"]="k"*40; z=sv(e); S=f"http://127.0.0.1:{fp}"
+    cdp.mkusers(hs,("tester",)); e["SECRET_KEY"]="k"*40; z=sv(e); S=f"http://127.0.0.1:{fp}"
     try:
         cdp.wait(lambda: requests.get(S+"/health").raise_for_status()); r=requests.get(S+"/?a=1",allow_redirects=False); X={"X-Forwarded-Proto":"https"}
         ok("http redirected or refused",r.status_code==308 and r.headers["location"]==f"https://127.0.0.1:{fp}/?a=1" and tk("tester",b=S+"/api/v1").status_code==403)

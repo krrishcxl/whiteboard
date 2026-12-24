@@ -7,11 +7,10 @@ import uuid
 from datetime import datetime, timezone
 from typing import Any
 
-import aiosqlite
 from fastapi import APIRouter, Depends
 
 from ..auth import get_current_client
-from ..database import get_db
+from ..database import Db, Row, WithDb
 from ..db_helpers import get_whiteboard
 from ..errors import bad_request, forbidden, not_found
 from ..models import CommentIn, CommentOut, ReplyIn, ResolveIn, ThreadOut
@@ -26,26 +25,26 @@ def _now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
-async def _changed(wb_id: str, db: aiosqlite.Connection) -> None:
+async def _changed(wb_id: str, db: Db) -> None:
     await db.commit()
     await pubsub.publish(wb_id, {"type": COMMENTS_CHANGED})
 
 
-async def _find(comment_id: str, wb_id: str, db: aiosqlite.Connection) -> aiosqlite.Row:
-    async with db.execute("SELECT * FROM comments WHERE id = ? AND whiteboard_id = ?", (comment_id, wb_id)) as cur:
+async def _find(comment_id: str, wb_id: str, db: Db) -> Row:
+    async with db.execute("SELECT * FROM comments WHERE id = %s AND whiteboard_id = %s", (comment_id, wb_id)) as cur:
         row = await cur.fetchone()
     if not row or row["deleted_at"]:
         raise not_found("Comment")
     return row
 
 
-async def _add(wb_id: str, thread_id: str | None, x: float, y: float, body: str, client_id: str, db: aiosqlite.Connection) -> str:
-    async with db.execute("SELECT COUNT(*) FROM comments WHERE whiteboard_id = ?", (wb_id,)) as cur:
+async def _add(wb_id: str, thread_id: str | None, x: float, y: float, body: str, client_id: str, db: Db) -> str:
+    async with db.execute("SELECT COUNT(*) FROM comments WHERE whiteboard_id = %s", (wb_id,)) as cur:
         if (await cur.fetchone())[0] >= _MAX_COMMENTS:
             raise bad_request("This board has no room for more comments.")
     comment_id = "cmt_" + uuid.uuid4().hex
     await db.execute(
-        "INSERT INTO comments (id, whiteboard_id, thread_id, x, y, author_id, body, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        "INSERT INTO comments (id, whiteboard_id, thread_id, x, y, author_id, body, created_at) VALUES (%s, %s, %s, %s, %s, %s, %s, %s)",
         (comment_id, wb_id, thread_id or comment_id, x, y, client_id, body, _now()),
     )
     await _changed(wb_id, db)
@@ -56,13 +55,13 @@ async def _add(wb_id: str, thread_id: str | None, x: float, y: float, body: str,
 async def list_comments(
     id_or_slug: str,
     client_id: str = Depends(get_current_client),
-    db: aiosqlite.Connection = Depends(get_db),
+    db: Db = WithDb,
 ) -> list[ThreadOut]:
     """Every thread on the board, oldest first. The first comment of a thread gives it its id and place."""
     wb_id: str = (await get_whiteboard(id_or_slug, db, client_id))["id"]
     async with db.execute(
         "SELECT c.*, u.username FROM comments c LEFT JOIN users u ON u.id = c.author_id"
-        " WHERE c.whiteboard_id = ? ORDER BY c.created_at, c.rowid",
+        " WHERE c.whiteboard_id = %s ORDER BY c.created_at, c.n",
         (wb_id,),
     ) as cur:
         rows = await cur.fetchall()
@@ -88,7 +87,7 @@ async def start_thread(
     id_or_slug: str,
     body: CommentIn,
     client_id: str = Depends(get_current_client),
-    db: aiosqlite.Connection = Depends(get_db),
+    db: Db = WithDb,
 ) -> dict[str, str]:
     wb = await get_whiteboard(id_or_slug, db, client_id, need="commenter")
     return {"id": await _add(wb["id"], None, body.x, body.y, body.body, client_id, db)}
@@ -100,12 +99,12 @@ async def reply(
     thread_id: str,
     body: ReplyIn,
     client_id: str = Depends(get_current_client),
-    db: aiosqlite.Connection = Depends(get_db),
+    db: Db = WithDb,
 ) -> dict[str, str]:
     wb = await get_whiteboard(id_or_slug, db, client_id, need="commenter")
     # The first comment may have been deleted, as long as something is left in the thread
     async with db.execute(
-        "SELECT x, y FROM comments WHERE id = ? AND thread_id = id AND whiteboard_id = ? AND EXISTS"
+        "SELECT x, y FROM comments WHERE id = %s AND thread_id = id AND whiteboard_id = %s AND EXISTS"
         " (SELECT 1 FROM comments r WHERE r.thread_id = comments.id AND r.deleted_at IS NULL)",
         (thread_id, wb["id"]),
     ) as cur:
@@ -121,13 +120,13 @@ async def edit_comment(
     comment_id: str,
     body: ReplyIn,
     client_id: str = Depends(get_current_client),
-    db: aiosqlite.Connection = Depends(get_db),
+    db: Db = WithDb,
 ) -> None:
     wb = await get_whiteboard(id_or_slug, db, client_id, need="commenter")
     comment = await _find(comment_id, wb["id"], db)
     if comment["author_id"] != client_id:
         raise forbidden("You can only edit your own comments.")
-    await db.execute("UPDATE comments SET body = ?, edited_at = ? WHERE id = ?", (body.body, _now(), comment_id))
+    await db.execute("UPDATE comments SET body = %s, edited_at = %s WHERE id = %s", (body.body, _now(), comment_id))
     await _changed(wb["id"], db)
 
 
@@ -137,19 +136,19 @@ async def resolve_thread(
     thread_id: str,
     body: ResolveIn,
     client_id: str = Depends(get_current_client),
-    db: aiosqlite.Connection = Depends(get_db),
+    db: Db = WithDb,
 ) -> None:
     """Close or reopen a thread. The person who started it, editors and the owner can."""
     wb = await get_whiteboard(id_or_slug, db, client_id, need="commenter")
     async with db.execute(
-        "SELECT author_id FROM comments WHERE id = ? AND thread_id = id AND whiteboard_id = ?", (thread_id, wb["id"])
+        "SELECT author_id FROM comments WHERE id = %s AND thread_id = id AND whiteboard_id = %s", (thread_id, wb["id"])
     ) as cur:
         first = await cur.fetchone()
     if not first:
         raise not_found("Comment")
     if wb["role"] == "commenter" and first["author_id"] != client_id:
         raise forbidden("Only the person who started this, or someone who can edit the board, can do that.")
-    await db.execute("UPDATE comments SET resolved_at = ? WHERE id = ?", (_now() if body.resolved else None, thread_id))
+    await db.execute("UPDATE comments SET resolved_at = %s WHERE id = %s", (_now() if body.resolved else None, thread_id))
     await _changed(wb["id"], db)
 
 
@@ -158,12 +157,12 @@ async def delete_comment(
     id_or_slug: str,
     comment_id: str,
     client_id: str = Depends(get_current_client),
-    db: aiosqlite.Connection = Depends(get_db),
+    db: Db = WithDb,
 ) -> None:
     """Delete your own comment or, as the owner, anyone's. Replies by others stay."""
     wb = await get_whiteboard(id_or_slug, db, client_id, need="commenter")
     comment = await _find(comment_id, wb["id"], db)
     if comment["author_id"] != client_id and wb["role"] != "owner":
         raise forbidden("Only the board's owner can delete other people's comments.")
-    await db.execute("UPDATE comments SET deleted_at = ?, body = '' WHERE id = ?", (_now(), comment_id))
+    await db.execute("UPDATE comments SET deleted_at = %s, body = '' WHERE id = %s", (_now(), comment_id))
     await _changed(wb["id"], db)

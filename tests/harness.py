@@ -1,12 +1,14 @@
 """Runs the app and a headless Chrome for a test set, and drives the page over the DevTools protocol.
 
-A test set calls run(test) with `async def test(c)`. The server gets a fresh database with the
+A test set calls run(test) with `async def test(c)`. The server gets its own new PostgreSQL database with the
 accounts tester, agent, owner, other and aaa (password test-password-1), and the browser starts
 signed in as tester. Everything temporary is deleted afterwards.
 """
-import asyncio, base64, json, os, shutil, subprocess, sys, tempfile, time, urllib.request
+import asyncio, atexit, base64, contextlib, json, os, secrets, shutil, subprocess, sys, tempfile, time, urllib.request
 from pathlib import Path
+from urllib.parse import urlsplit
 
+import psycopg
 import websockets
 
 ROOT = str(Path(__file__).resolve().parent.parent)
@@ -16,6 +18,53 @@ os.makedirs(SP, exist_ok=True)
 os.environ["WB_SKIP_DOTENV"] = "1"  # never the settings in .env
 CTL = {"port": 8011}
 PW = "test-password-1"
+# A PostgreSQL server for tests, where this account may create databases. Only ever holds made-up data
+PG = os.environ.get("TEST_DATABASE_URL") or "postgresql://drawl:localtest@127.0.0.1:5432/drawl"
+if not shutil.which("pg_dump"):  # Homebrew installs the client tools but leaves them off the path
+    os.environ["PATH"] += "".join(":" + p for p in ("/opt/homebrew/opt/libpq/bin", "/usr/local/opt/libpq/bin") if os.path.isdir(p))
+
+
+def sql(query, *args, db=None):
+    """Run SQL on this set's database and return the rows as tuples."""
+    with psycopg.connect(db or CTL["db"], autocommit=True) as conn:
+        cur = conn.execute(query, args or None)
+        return cur.fetchall() if cur.description else []
+
+
+def new_db(options=""):
+    """Create an empty database, dropped when this process ends, and return its address."""
+    name = "drawl_test_" + secrets.token_hex(6)
+    try:
+        sql(f"CREATE DATABASE {name} {options}", db=PG)
+    except psycopg.OperationalError as exc:
+        raise SystemExit(f"Error: the tests need PostgreSQL (see Tests in the README): {exc}")
+    atexit.register(sql, f"DROP DATABASE IF EXISTS {name} WITH (FORCE)", db=PG)
+    return urlsplit(PG)._replace(path="/" + name).geturl()
+
+
+def env(db=None, data=None):
+    """The environment for a server or command on a database: this set's own, unless given."""
+    return {**os.environ, "DATABASE_URL": db or CTL["db"], "DATA_DIR": data or CTL["data"]}
+
+
+@contextlib.contextmanager
+def server(port, environ, before=""):
+    """Run the app without a browser. `before` is Python to run in its process first."""
+    code = f"import uvicorn\n{before}\nuvicorn.run('server.main:app', host='127.0.0.1', port={port}, log_level='error')"
+    with tempfile.TemporaryFile("w+") as log:
+        p = subprocess.Popen([PYTHON, "-W", "ignore", "-c", code], cwd=ROOT, env={**environ, "PYTHONUNBUFFERED": "1"}, stdout=log, stderr=subprocess.STDOUT)
+        def said():
+            log.flush(); return os.pread(log.fileno(), 1 << 20, 0).decode(errors="replace")
+        p.said = said
+        try:
+            wait(lambda: urllib.request.urlopen(f"http://127.0.0.1:{port}/health"))
+            yield p
+        finally:
+            p.terminate()
+            try:
+                p.wait(15)
+            except subprocess.TimeoutExpired:
+                p.kill()
 
 
 def use_port(port):
@@ -43,12 +92,12 @@ def chrome_args(profile):
 
 
 def mkusers(db, names=("tester", "agent", "owner", "other", "aaa")):
-    os.makedirs(os.path.dirname(db), exist_ok=True)
-    code = ("import asyncio,aiosqlite\nfrom server.database import init_db\nfrom server.auth import create_user\n"
-            "async def m():\n await init_db()\n async with aiosqlite.connect(%r) as d:\n"
+    """Create the tables and these accounts, in a database that no server has open yet or one that does."""
+    code = ("import asyncio\nfrom server.database import init_db, standalone_db\nfrom server.auth import create_user\n"
+            "async def m():\n async with standalone_db() as d:\n  await init_db(d)\n"
             "  for n in %r: await create_user(n,%r,d)\n  await d.execute('UPDATE users SET can_use_ai=1')\n  await d.commit()\n"
-            "asyncio.run(m())") % (db, tuple(names), PW)
-    subprocess.run([PYTHON, "-W", "ignore", "-c", code], cwd=ROOT, env={**os.environ, "DATABASE_PATH": db}, check=True, stdout=subprocess.DEVNULL)
+            "asyncio.run(m())") % (tuple(names), PW)
+    subprocess.run([PYTHON, "-W", "ignore", "-c", code], cwd=ROOT, env=env(db, tempfile.gettempdir()), check=True, stdout=subprocess.DEVNULL)
 
 
 def login_token(base, u="tester"):
@@ -121,18 +170,18 @@ class Page:
 def run(test, host="127.0.0.1"):
     """Start the server and Chrome, run `await test(page)`, then stop both and delete their files."""
     tmp = tempfile.mkdtemp(prefix="wb-test-")
-    port, db = CTL["port"], os.path.join(tmp, "db", "t.db")
+    port, db = CTL["port"], new_db()
 
     def start():
         CTL["p"] = subprocess.Popen(
             [PYTHON, "-W", "ignore", "-m", "uvicorn", "server.main:app", "--host", host, "--port", str(port), "--log-level", "error"],
-            cwd=ROOT, env={**os.environ, "DATABASE_PATH": db}, stdout=subprocess.DEVNULL)
+            cwd=ROOT, env=env(), stdout=subprocess.DEVNULL)
 
     def stop():
         CTL["p"].terminate()
         CTL["p"].wait(15)
 
-    CTL.update(start=start, stop=stop, db=db)
+    CTL.update(start=start, stop=stop, db=db, data=os.path.join(tmp, "data"))
     mkusers(db)
     start()
     profile = os.path.join(tmp, "chrome")

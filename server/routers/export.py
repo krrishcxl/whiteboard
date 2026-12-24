@@ -2,12 +2,11 @@ import asyncio
 import re
 from typing import Literal, Optional
 
-import aiosqlite
 from fastapi import APIRouter, Depends, Header, Query, Response
 from fastapi.concurrency import run_in_threadpool
 
 from ..auth import get_current_client
-from ..database import get_db
+from ..database import Db, WithDb
 from ..db_helpers import get_whiteboard
 from ..render import MAX_SIDE, render_png, render_svg
 from .events import load_elements
@@ -35,7 +34,7 @@ async def export_board(
     max_side: int = Query(default=MAX_SIDE, ge=16, le=MAX_SIDE, description="Longest side of the PNG in pixels, e.g. for a preview"),
     if_none_match: Optional[str] = Header(default=None),
     client_id: str = Depends(get_current_client),
-    db: aiosqlite.Connection = Depends(get_db),
+    db: Db = WithDb,
 ) -> Response:
     """Export the whole board as an image on a white background.
 
@@ -43,15 +42,17 @@ async def export_board(
     board x = pixel x / scale + X-Board-X, and likewise for y.
     """
     wb = await get_whiteboard(id_or_slug, db, client_id)
-    async with db.execute("SELECT COALESCE(MAX(seq), 0) FROM events WHERE whiteboard_id = ?", (wb["id"],)) as cur:
+    async with db.execute("SELECT COALESCE(MAX(seq), 0) FROM events WHERE whiteboard_id = %s", (wb["id"],)) as cur:
         latest = (await cur.fetchone())[0]
     if if_none_match and if_none_match.removeprefix("W/") == _etag(latest, format, scale, max_side):
         return Response(status_code=304, headers={"ETag": if_none_match, "Cache-Control": "private, no-cache"})
 
     elements_map, seq = await load_elements(wb["id"], db)
     elements = list(elements_map.values())
+    await db.release()  # drawing it is slow, and may wait its turn
     async with _slots:
         images = await load_images(wb["id"], image_ids(elements), db)
+        await db.release()
         if format == "svg":
             content, view = await run_in_threadpool(render_svg, elements, images)
         else:

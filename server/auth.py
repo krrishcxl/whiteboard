@@ -19,7 +19,7 @@ from datetime import datetime, timezone
 from typing import Optional
 from urllib.parse import urlsplit
 
-import aiosqlite
+import psycopg
 import jwt
 from fastapi import Depends, Security
 from fastapi.concurrency import run_in_threadpool
@@ -27,7 +27,7 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from starlette.requests import HTTPConnection, Request
 
 from .config import ALGORITHM, ALLOW_SIGNUP, ALLOWED_EMAIL_DOMAINS, SECRET_KEY
-from .database import get_db
+from .database import Db, Row, WithDb
 from .errors import forbidden, too_many_requests, unauthorized
 from .oidc import Identity
 
@@ -81,12 +81,12 @@ def check_new_password(password: str) -> None:
 
 # ---------- Accounts ----------
 
-async def find_user(username: str, db: aiosqlite.Connection) -> Optional[aiosqlite.Row]:
-    async with db.execute("SELECT * FROM users WHERE username = ?", (username.strip().lower(),)) as cur:
+async def find_user(username: str, db: Db) -> Optional[Row]:
+    async with db.execute("SELECT * FROM users WHERE username = %s", (username.strip().lower(),)) as cur:
         return await cur.fetchone()
 
 
-async def create_user(username: str, password: str, db: aiosqlite.Connection) -> User:
+async def create_user(username: str, password: str, db: Db) -> User:
     """Raises ValueError with a message for the user if the details are not acceptable."""
     username = username.strip().lower()
     if not _USERNAME.fullmatch(username):
@@ -97,30 +97,31 @@ async def create_user(username: str, password: str, db: aiosqlite.Connection) ->
     user = User("usr_" + uuid.uuid4().hex, username, 0)
     try:
         await db.execute(
-            "INSERT INTO users (id, username, password_hash, token_version, created_at) VALUES (?, ?, ?, 0, ?)",
+            "INSERT INTO users (id, username, password_hash, token_version, created_at) VALUES (%s, %s, %s, 0, %s)",
             (user.id, username, hashed, datetime.now(timezone.utc).isoformat()),
         )
         await db.commit()
-    except aiosqlite.IntegrityError:
+    except psycopg.IntegrityError:
         raise ValueError("That username is taken.")
     return user
 
 
-async def set_password(user_id: str, password: str, db: aiosqlite.Connection) -> User:
+async def set_password(user_id: str, password: str, db: Db) -> User:
     """Change a password and end every existing session."""
     check_new_password(password)
+    await db.release()  # hashing is slow
     async with _hash_slots:
         hashed = await run_in_threadpool(hash_password, password)
     await db.execute(
-        "UPDATE users SET password_hash = ?, token_version = token_version + 1 WHERE id = ?", (hashed, user_id)
+        "UPDATE users SET password_hash = %s, token_version = token_version + 1 WHERE id = %s", (hashed, user_id)
     )
     await db.commit()
-    async with db.execute("SELECT * FROM users WHERE id = ?", (user_id,)) as cur:
+    async with db.execute("SELECT * FROM users WHERE id = %s", (user_id,)) as cur:
         row = await cur.fetchone()
     return _user(row)
 
 
-def _user(row: aiosqlite.Row) -> User:
+def _user(row: Row) -> User:
     return User(
         row["id"], row["username"], row["token_version"], bool(row["password_hash"]),
         bool(row["is_admin"]), bool(row["disabled_at"]),
@@ -129,39 +130,39 @@ def _user(row: aiosqlite.Row) -> User:
 
 # ---------- Accounts at other providers ----------
 
-async def user_for_identity(who: Identity, db: aiosqlite.Connection) -> Optional[User]:
+async def user_for_identity(who: Identity, db: Db) -> Optional[User]:
     async with db.execute(
-        "SELECT users.* FROM identities JOIN users ON users.id = user_id WHERE issuer = ? AND subject = ?",
+        "SELECT users.* FROM identities JOIN users ON users.id = user_id WHERE issuer = %s AND subject = %s",
         (who.issuer, who.subject),
     ) as cur:
         row = await cur.fetchone()
     return _user(row) if row else None
 
 
-async def link_identity(user_id: str, who: Identity, db: aiosqlite.Connection) -> None:
+async def link_identity(user_id: str, who: Identity, db: Db) -> None:
     """Raises IntegrityError if either side is already linked to something else.
 
     A verified email also turns on the AI chat, which the plan's limits then control,
     unless a site admin has taken it away.
     """
     await db.execute(
-        "INSERT INTO identities (issuer, subject, user_id, email, created_at) VALUES (?, ?, ?, ?, ?)",
+        "INSERT INTO identities (issuer, subject, user_id, email, created_at) VALUES (%s, %s, %s, %s, %s)",
         (who.issuer, who.subject, user_id, who.email, datetime.now(timezone.utc).isoformat()),
     )
     if who.email:
-        await db.execute("UPDATE users SET can_use_ai = 1 WHERE id = ? AND ai_blocked = 0", (user_id,))
+        await db.execute("UPDATE users SET can_use_ai = 1 WHERE id = %s AND ai_blocked = 0", (user_id,))
 
 
-async def may_join(who: Identity, db: aiosqlite.Connection) -> bool:
+async def may_join(who: Identity, db: Db) -> bool:
     if ALLOW_SIGNUP or (who.domain and who.domain in ALLOWED_EMAIL_DOMAINS):
         return True
     if not who.email:
         return False
-    async with db.execute("SELECT 1 FROM invites WHERE email = ?", (who.email,)) as cur:
+    async with db.execute("SELECT 1 FROM invites WHERE email = %s", (who.email,)) as cur:
         return await cur.fetchone() is not None
 
 
-async def create_user_for_identity(who: Identity, db: aiosqlite.Connection) -> User:
+async def create_user_for_identity(who: Identity, db: Db) -> User:
     base = re.sub(r"[^a-z0-9._-]+", "-", (who.email or "").partition("@")[0].lower() or who.name.lower())
     base = re.sub(r"^[^a-z0-9]+|[^a-z0-9]+$", "", base)[:24]
     if len(base) < 3:
@@ -173,11 +174,11 @@ async def create_user_for_identity(who: Identity, db: aiosqlite.Connection) -> U
         if await find_user(username, db):
             continue
         await db.execute(
-            "INSERT INTO users (id, username, password_hash, token_version, created_at) VALUES (?, ?, '', 0, ?)",
+            "INSERT INTO users (id, username, password_hash, token_version, created_at) VALUES (%s, %s, '', 0, %s)",
             (user.id, username, datetime.now(timezone.utc).isoformat()),
         )
         await link_identity(user.id, who, db)
-        await db.execute("DELETE FROM invites WHERE email = ?", (who.email,))
+        await db.execute("DELETE FROM invites WHERE email = %s", (who.email,))
         await db.commit()
         return user
     raise RuntimeError("no free username")
@@ -214,12 +215,13 @@ def address(conn: HTTPConnection) -> str:
     return conn.client.host if conn.client else "unknown"
 
 
-async def authenticate(conn: HTTPConnection, username: str, password: str, db: aiosqlite.Connection) -> User:
+async def authenticate(conn: HTTPConnection, username: str, password: str, db: Db) -> User:
     ip = address(conn)
     name_key = f"{ip} {username.strip().lower()}"
     _failed_by_name.check(name_key)
     _failed_by_address.check(ip)
     row = await find_user(username, db)
+    await db.release()  # hashing is slow
     async with _hash_slots:
         ok = await run_in_threadpool(_matches, password, row["password_hash"] if row and row["password_hash"] else _NO_USER)
     if not (row and row["password_hash"] and ok):
@@ -241,14 +243,14 @@ def create_token(user: User) -> str:
     )
 
 
-async def user_for_token(token: Optional[str], db: aiosqlite.Connection) -> Optional[User]:
+async def user_for_token(token: Optional[str], db: Db) -> Optional[User]:
     if not token:
         return None
     try:
         claims = jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM], options={"require": ["exp", "sub", "ver"]})
     except jwt.InvalidTokenError:
         return None
-    async with db.execute("SELECT * FROM users WHERE id = ?", (claims["sub"],)) as cur:
+    async with db.execute("SELECT * FROM users WHERE id = %s", (claims["sub"],)) as cur:
         row = await cur.fetchone()
     if not row or row["token_version"] != claims["ver"] or row["disabled_at"]:
         return None
@@ -275,7 +277,7 @@ def read_token(conn: HTTPConnection) -> Optional[str]:
 async def get_current_user(
     request: Request,
     _: Optional[HTTPAuthorizationCredentials] = Security(_bearer),
-    db: aiosqlite.Connection = Depends(get_db),
+    db: Db = WithDb,
 ) -> User:
     user = await user_for_token(read_token(request), db)
     if not user:

@@ -4,12 +4,12 @@ import uuid
 from datetime import datetime, timezone
 from typing import Literal
 
-import aiosqlite
+import psycopg
 from fastapi import APIRouter, Depends, Query
 from slugify import slugify
 
 from ..auth import get_current_client
-from ..database import get_db
+from ..database import Db, WithDb
 from ..db_helpers import get_whiteboard, with_access
 from ..errors import conflict
 from ..models import WhiteboardCreate, WhiteboardListItem, WhiteboardListOut, WhiteboardOut, WhiteboardUpdate
@@ -29,7 +29,7 @@ def _make_slug(title: str, wb_id: str) -> str:
 async def create_whiteboard(
     body: WhiteboardCreate,
     client_id: str = Depends(get_current_client),
-    db: aiosqlite.Connection = Depends(get_db),
+    db: Db = WithDb,
 ) -> WhiteboardOut:
     wb_id = "wb_" + uuid.uuid4().hex
     now = datetime.now(timezone.utc).isoformat()
@@ -38,11 +38,11 @@ async def create_whiteboard(
     try:
         await db.execute(
             "INSERT INTO whiteboards (id, slug, title, created_at, updated_at, owner_id, visibility, link_role, metadata)"
-            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            " VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)",
             (wb_id, slug, body.title, now, now, client_id, body.visibility.value, body.link_role, json.dumps(body.metadata)),
         )
         await db.commit()
-    except aiosqlite.IntegrityError:
+    except psycopg.IntegrityError:
         raise conflict(f"Slug '{slug}' is already taken.")
 
     return WhiteboardOut(
@@ -61,7 +61,7 @@ async def list_whiteboards(
     scope: Literal["all", "mine", "shared"] = "all",
     q: str = Query(default="", max_length=200, description="Only boards with this text in their title"),
     client_id: str = Depends(get_current_client),
-    db: aiosqlite.Connection = Depends(get_db),
+    db: Db = WithDb,
 ) -> WhiteboardListOut:
     parts = sort.split(":")
     col = parts[0] if parts[0] in _SORT_COLS else "updated_at"
@@ -69,26 +69,26 @@ async def list_whiteboards(
     offset = (page - 1) * per_page
 
     # Link-shared boards of other people are left out until you have opened the link
-    mine = "w.owner_id = :user"
+    mine = "w.owner_id = %(user)s"
     shared = (
-        "w.owner_id IS NOT :user AND (m.role IS NOT NULL OR w.visibility = 'public' OR (w.visibility = 'link-shared' AND EXISTS"
-        " (SELECT 1 FROM visits v WHERE v.user_id = :user AND v.whiteboard_id = w.id)))"
+        "w.owner_id IS DISTINCT FROM %(user)s AND (m.role IS NOT NULL OR w.visibility = 'public' OR (w.visibility = 'link-shared' AND EXISTS"
+        " (SELECT 1 FROM visits v WHERE v.user_id = %(user)s AND v.whiteboard_id = w.id)))"
     )
     base_where = "w.deleted_at IS NULL AND " + {"mine": mine, "shared": shared, "all": f"({mine} OR {shared})"}[scope]
     params: dict = {"user": client_id, "limit": per_page, "offset": offset}
     if q.strip():
-        base_where += r" AND w.title LIKE :q ESCAPE '\'"
+        base_where += r" AND w.title ILIKE %(q)s ESCAPE '\'"
         params["q"] = "%" + re.sub(r"([\\%_])", r"\\\1", q.strip()) + "%"
 
-    members = " LEFT JOIN members m ON m.whiteboard_id = w.id AND m.user_id = :user"
+    members = " LEFT JOIN members m ON m.whiteboard_id = w.id AND m.user_id = %(user)s"
     async with db.execute(f"SELECT COUNT(*) FROM whiteboards w{members} WHERE {base_where}", params) as cur:
         total = (await cur.fetchone())[0]
 
     async with db.execute(
         "SELECT w.*, u.username AS owner_name, m.role AS member_role, m.can_use_agent AS member_agent,"
         " v.is_admin AS viewer_admin, v.can_use_ai AS viewer_ai"
-        f" FROM whiteboards w LEFT JOIN users u ON u.id = w.owner_id LEFT JOIN users v ON v.id = :user{members}"
-        f" WHERE {base_where} ORDER BY w.{col} {direction}, w.id LIMIT :limit OFFSET :offset",
+        f" FROM whiteboards w LEFT JOIN users u ON u.id = w.owner_id LEFT JOIN users v ON v.id = %(user)s{members}"
+        f" WHERE {base_where} ORDER BY w.{col} {direction}, w.id LIMIT %(limit)s OFFSET %(offset)s",
         params,
     ) as cur:
         rows = await cur.fetchall()
@@ -104,7 +104,7 @@ async def list_whiteboards(
 async def get_wb(
     id_or_slug: str,
     client_id: str = Depends(get_current_client),
-    db: aiosqlite.Connection = Depends(get_db),
+    db: Db = WithDb,
 ) -> WhiteboardOut:
     return WhiteboardOut(**await get_whiteboard(id_or_slug, db, client_id))
 
@@ -114,7 +114,7 @@ async def update_wb(
     id_or_slug: str,
     body: WhiteboardUpdate,
     client_id: str = Depends(get_current_client),
-    db: aiosqlite.Connection = Depends(get_db),
+    db: Db = WithDb,
 ) -> WhiteboardOut:
     wb = await get_whiteboard(id_or_slug, db, client_id, need="owner")
 
@@ -131,14 +131,14 @@ async def update_wb(
     if body.metadata is not None:
         cols["metadata"] = json.dumps(body.metadata)
 
-    set_clause = ", ".join(f"{k} = ?" for k in cols)
+    set_clause = ", ".join(f"{k} = %s" for k in cols)
     try:
         await db.execute(
-            f"UPDATE whiteboards SET {set_clause} WHERE id = ?",
+            f"UPDATE whiteboards SET {set_clause} WHERE id = %s",
             [*cols.values(), wb["id"]],
         )
         await db.commit()
-    except aiosqlite.IntegrityError:
+    except psycopg.IntegrityError:
         raise conflict(f"Slug '{body.slug}' is already taken.")
     if body.visibility is not None or body.link_role is not None:
         await pubsub.publish(wb["id"], {"type": ACCESS_CHANGED})
@@ -150,11 +150,11 @@ async def update_wb(
 async def delete_wb(
     id_or_slug: str,
     client_id: str = Depends(get_current_client),
-    db: aiosqlite.Connection = Depends(get_db),
+    db: Db = WithDb,
 ) -> None:
     wb = await get_whiteboard(id_or_slug, db, client_id, need="owner")
 
     now = datetime.now(timezone.utc).isoformat()
-    await db.execute("UPDATE whiteboards SET deleted_at = ? WHERE id = ?", (now, wb["id"]))
+    await db.execute("UPDATE whiteboards SET deleted_at = %s WHERE id = %s", (now, wb["id"]))
     await db.commit()
     await pubsub.publish(wb["id"], {"type": ACCESS_CHANGED})

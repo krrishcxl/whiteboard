@@ -1,5 +1,8 @@
 """Run the test sets: python tests/run.py [set ...]
 
+They need a PostgreSQL server (TEST_DATABASE_URL; see Tests in the README). Each set makes its own
+database there and drops it afterwards.
+
 Each set starts its own server and headless Chrome. Sets run side by side, except `speed`,
 which runs alone afterwards so its timings are fair. Output goes to tests/output/<set>.txt,
 with screenshots beside it. Exits with 1 if any check fails or a set stops early.
@@ -10,7 +13,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
-SETS = ("auth edit snap grid home delb touch roles mail talk admin aiperm image oidc saves api export fill flagon flagoff agent billing planui speed").split()
+SETS = ("auth edit snap grid home delb touch roles mail talk admin aiperm image oidc saves api export fill flagon flagoff agent billing planui pg pgcopy speed").split()
 OUT = Path(os.environ.get("TEST_OUTPUT") or HERE / "output")
 PYTHON = str(ROOT / ".venv" / "bin" / "python") if (ROOT / ".venv" / "bin" / "python").exists() else sys.executable
 # Never the settings in .env: no real keys, accounts or email

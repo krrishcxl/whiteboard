@@ -2,14 +2,16 @@ import asyncio
 from contextlib import asynccontextmanager
 from pathlib import Path
 
+import psycopg
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from .backup import run_daily
 from . import settings
-from .config import DATABASE_PATH
-from .database import init_db, only_server
+from .config import DATA_DIR
+from .database import init_db, only_server, open_db, open_pool
+from .errors import unprocessable
 from .routers import admin as admin_router
 from .routers import auth as auth_router
 from .routers import billing as billing_router
@@ -28,9 +30,10 @@ _FRONTEND = Path(__file__).parent.parent / "frontend"
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    Path(DATABASE_PATH).parent.mkdir(parents=True, exist_ok=True)
-    async with only_server():
-        await init_db()
+    Path(DATA_DIR).mkdir(parents=True, exist_ok=True)
+    async with only_server(), open_pool():
+        async with open_db() as db:
+            await init_db(db)
         backups = asyncio.create_task(run_daily())
         yield
         backups.cancel()
@@ -55,6 +58,12 @@ async def _http_error(request: Request, exc: HTTPException) -> JSONResponse:
     else:
         content = {"error": {"code": str(exc.status_code), "message": str(detail), "details": {}}}
     return JSONResponse(status_code=exc.status_code, content=content)
+
+
+@app.exception_handler(psycopg.DataError)
+async def _bad_value(request: Request, exc: psycopg.DataError) -> JSONResponse:
+    """Something PostgreSQL cannot hold, such as text with a NUL character in an address or a search."""
+    return await _http_error(request, unprocessable("The request has a value that cannot be used."))
 
 
 _PREFIX = "/api/v1"

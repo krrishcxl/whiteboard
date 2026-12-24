@@ -3,7 +3,9 @@
 .venv
 data
 backups
-whiteboard.db*
+*.db
+*.db-*
+*.dump
 **/__pycache__
 settings.json
 settings.tmp

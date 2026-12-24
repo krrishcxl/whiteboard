@@ -1,6 +1,8 @@
 .venv
 .env
-whiteboard.db*
+*.db
+*.db-*
+*.dump
 data/
 backups/
 .DS_Store

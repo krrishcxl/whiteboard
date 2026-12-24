@@ -1,12 +1,11 @@
 from typing import Any
 
-import aiosqlite
 from fastapi import APIRouter, Depends, HTTPException
 
 from .. import plans, settings
 from ..ai import AIError, build_prompt, generate, plan_changes
 from ..auth import User, get_current_user
-from ..database import get_db
+from ..database import Db, WithDb
 from ..db_helpers import get_whiteboard
 from ..errors import bad_request, forbidden
 from ..models import AIUsageOut, DrawIn, DrawOut, EventType
@@ -15,7 +14,7 @@ from .events import AI_CLIENT_ID, append_events, load_elements
 router = APIRouter(prefix="/whiteboards", tags=["ai"])
 
 
-async def _open(ref: str, client_id: str, db: aiosqlite.Connection) -> tuple[str, dict[str, dict[str, Any]]]:
+async def _open(ref: str, client_id: str, db: Db) -> tuple[str, dict[str, dict[str, Any]]]:
     """Return the board's id and elements, marking those this person may not delete."""
     wb = await get_whiteboard(ref, db, client_id, need="editor")
     if not wb["can_use_agent"]:
@@ -42,7 +41,7 @@ async def draw(
     id_or_slug: str,
     body: DrawIn,
     user: User = Depends(get_current_user),
-    db: aiosqlite.Connection = Depends(get_db),
+    db: Db = WithDb,
 ) -> DrawOut:
     """Draw on (or edit) a board from a plain-English chat message.
 

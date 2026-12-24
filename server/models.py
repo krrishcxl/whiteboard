@@ -3,7 +3,7 @@ from __future__ import annotations
 from enum import Enum
 from typing import Annotated, Any, Literal, Optional
 
-from pydantic import BaseModel, Field, StringConstraints
+from pydantic import AfterValidator, BaseModel, Field, StringConstraints
 
 
 class Visibility(str, Enum):
@@ -30,12 +30,19 @@ class EventType(str, Enum):
 
 # ---------- Whiteboards ----------
 
-Title = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)]
+def _no_nul(text: str) -> str:
+    if "\0" in text:  # PostgreSQL cannot store it
+        raise ValueError("Text cannot contain a NUL character.")
+    return text
+
+
+NoNul = AfterValidator(_no_nul)
+Title = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200), NoNul]
 
 
 class WhiteboardCreate(BaseModel):
     title: Title
-    slug: Optional[str] = None
+    slug: Optional[Annotated[str, NoNul]] = None
     visibility: Visibility = Visibility.private
     link_role: Role = "editor"
     metadata: dict[str, Any] = {}
@@ -43,7 +50,7 @@ class WhiteboardCreate(BaseModel):
 
 class WhiteboardUpdate(BaseModel):
     title: Optional[Title] = None
-    slug: Optional[str] = None
+    slug: Optional[Annotated[str, NoNul]] = None
     visibility: Optional[Visibility] = None
     link_role: Optional[Role] = None
     metadata: Optional[dict[str, Any]] = None
@@ -173,7 +180,7 @@ class AdminPage(BaseModel):
 
 # ---------- Comments ----------
 
-CommentText = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=4000)]
+CommentText = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=4000), NoNul]
 Coordinate = Annotated[float, Field(ge=-1e9, le=1e9, allow_inf_nan=False)]
 
 

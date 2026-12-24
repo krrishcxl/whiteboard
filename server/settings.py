@@ -1,8 +1,7 @@
 """AI settings a site admin can change from the web page, over the ones in .env.
 
-They live in a JSON file beside the database (SETTINGS_PATH), readable only by the
-server, not in the database: database copies go to backups and S3, and API keys
-should not. The file gets the same protection as .env.
+They live in a JSON file in DATA_DIR (or at SETTINGS_PATH), readable only by the
+server, not in the database: database copies go to backups, and API keys should not. The file gets the same protection as .env.
 """
 from __future__ import annotations
 
@@ -11,9 +10,9 @@ import os
 from pathlib import Path
 from typing import Any, Optional
 
-from .config import AI_ENABLED, AI_MODEL, AI_MONTHLY_BUDGET, AI_PRICE_IN, AI_PRICE_OUT, DATABASE_PATH
+from .config import AI_ENABLED, AI_MODEL, AI_MONTHLY_BUDGET, AI_PRICE_IN, AI_PRICE_OUT, DATA_DIR
 
-PATH = Path(os.getenv("SETTINGS_PATH") or Path(DATABASE_PATH).parent / "settings.json")
+PATH = Path(os.getenv("SETTINGS_PATH") or Path(DATA_DIR) / "settings.json")
 _values: dict[str, Any] = {}
 
 

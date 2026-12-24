@@ -1,5 +1,6 @@
 """The plan in the account dialog, the AI chats left under the chat, and coming back from paying."""
-import os, sqlite3
+import os
+from datetime import datetime, timedelta, timezone
 os.environ.update(AI_ENABLED="true", AI_KEY_CHECK="false", STRIPE_WEBHOOK_SECRET="whsec_test", STRIPE_PRO_PRODUCT="prod_pro",
                   STRIPE_LINK_PRO_MONTHLY="https://buy.stripe.com/test_pm", STRIPE_LINK_TEAM_YEARLY="https://buy.stripe.com/test_ty",
                   STRIPE_PORTAL_URL="https://billing.stripe.com/p/login/test_x")
@@ -7,8 +8,7 @@ import harness as cdp
 P = 55697; cdp.use_port(P)
 R = f"http://127.0.0.1:{P}"
 def ok(n, c, i=""): print("PASS" if c else "FAIL", n, "" if c else str(i)[:300], flush=True)
-def q(sql, *a):
-    k = sqlite3.connect(cdp.CTL["db"]); k.execute(sql, a); k.commit(); k.close()
+q = cdp.sql
 
 async def t(c):
     js, until = c.js, c.until
@@ -18,11 +18,11 @@ async def t(c):
     await js("toggleChat(true)")
     ok("chats left under the chat", await js("!$('chat-quota').hidden&&$('chat-quota-text').textContent") == "30 of 30 AI chats left this month.")
     me = await js("S.userId")
-    q("INSERT INTO ai_usage (user_id, month, chats, tokens) VALUES (?, strftime('%Y-%m','now'), 27, 0)", me)
+    q("INSERT INTO ai_usage (user_id, month, chats, tokens) VALUES (%s, %s, 27, 0)", me, datetime.now(timezone.utc).strftime("%Y-%m"))
     await js("loadBilling()"); await until("S.billing.usage.chats===27")
     ok("few left is marked, with an upgrade", await js("[$('chat-quota-text').textContent,$('chat-quota').classList.contains('low'),!$('chat-upgrade').hidden]") == ["3 of 30 AI chats left this month.", True, True])
 
-    q("UPDATE ai_usage SET chats = 30 WHERE user_id = ?", me)
+    q("UPDATE ai_usage SET chats = 30 WHERE user_id = %s", me)
     await js("sendMessage('draw a cat')"); await until("!chat.busyBoard")
     last = await js("chat.log.at(-1).text")
     ok("at the limit the chat explains", "all 30 AI chats" in last and "Upgrade" in last, last)
@@ -38,7 +38,7 @@ async def t(c):
     await c.shot("plan-free.png")
     await js("$('account').close()")
 
-    q("UPDATE users SET plan='pro', plan_until=datetime('now','+30 days') WHERE id = ?", me)
+    q("UPDATE users SET plan='pro', plan_until=%s WHERE id = %s", (datetime.now(timezone.utc) + timedelta(days=30)).isoformat(), me)
     await c.cmd("Page.navigate", url=R + "/?upgraded=pro#" + await js("S.slug"))
     await until("document.readyState==='complete'&&typeof S!=='undefined'&&S.billing?.plan==='pro'&&S.wsReady")
     await until("$('notice').textContent.includes('Pro plan')")
@@ -52,7 +52,7 @@ async def t(c):
     await c.shot("plan-pro.png")
     await js("$('account').close()")
 
-    q("UPDATE users SET is_admin = 1 WHERE id = ?", me)
+    q("UPDATE users SET is_admin = 1 WHERE id = %s", me)
     await js("openAdmin()"); await until("[...document.querySelectorAll('#admin-list .adm-name')].some(e=>e.textContent.startsWith('aaa'))")
     row = "[...document.querySelectorAll('#admin-list .adm-row')].find(r=>r.querySelector('.adm-name').textContent.startsWith('aaa'))"
     await js(f"[...{row}.querySelectorAll('button')].find(b=>b.textContent==='Plan…').click()")

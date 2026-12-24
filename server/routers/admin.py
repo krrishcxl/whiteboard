@@ -3,17 +3,16 @@ import re
 from datetime import datetime, timezone
 from typing import Any, Literal, Optional
 
-import aiosqlite
 from fastapi import APIRouter, Depends, Query
 
 from ..auth import User, find_user, require_admin
-from ..database import get_db
+from ..database import Db, Row, WithDb
 from ..db_helpers import log_admin
 from ..errors import bad_request, not_found
 from ..models import AdminAIOut, AdminAIUpdate, AdminBoardOut, AdminBoardUpdate, AdminLogOut, AdminPage, AdminUserOut, AdminUserUpdate
 from .. import settings
 from ..config import AI_KEY_CHECK
-from ..plans import current_plan, site_spend
+from ..plans import current_plan, month, site_spend
 from ..pubsub import ACCESS_CHANGED, pubsub
 
 router = APIRouter(prefix="/admin", tags=["admin"])
@@ -24,7 +23,7 @@ def _now() -> str:
 
 
 def _like(q: str) -> str:
-    return "%" + re.sub(r"([\\%_])", r"\\\1", q.strip().lower()) + "%"
+    return "%" + re.sub(r"([\\%_])", r"\\\1", q.strip()) + "%"
 
 
 def _page(data: list[Any], total: int, page: int, per_page: int) -> AdminPage:
@@ -35,13 +34,13 @@ def _page(data: list[Any], total: int, page: int, per_page: int) -> AdminPage:
 
 _USER_COLUMNS = (
     "u.id, u.username, u.created_at, u.is_admin, u.disabled_at, u.can_use_ai, u.password_hash != '' AS has_password,"
-    " u.plan, u.plan_until, (SELECT chats FROM ai_usage a WHERE a.user_id = u.id AND a.month = strftime('%Y-%m', 'now')) AS ai_chats,"
+    " u.plan, u.plan_until, (SELECT chats FROM ai_usage a WHERE a.user_id = u.id AND a.month = %(month)s) AS ai_chats,"
     " (SELECT COUNT(*) FROM whiteboards w WHERE w.owner_id = u.id AND w.deleted_at IS NULL) AS boards,"
-    " (SELECT group_concat(email, ' ') FROM identities i WHERE i.user_id = u.id AND email IS NOT NULL) AS emails"
+    " (SELECT string_agg(email, ' ') FROM identities i WHERE i.user_id = u.id AND email IS NOT NULL) AS emails"
 )
 
 
-def _user_out(r: aiosqlite.Row) -> AdminUserOut:
+def _user_out(r: Row) -> AdminUserOut:
     return AdminUserOut(
         id=r["id"], username=r["username"], emails=sorted(set((r["emails"] or "").split())),
         has_password=bool(r["has_password"]), is_admin=bool(r["is_admin"]), disabled=bool(r["disabled_at"]),
@@ -51,23 +50,23 @@ def _user_out(r: aiosqlite.Row) -> AdminUserOut:
     )
 
 
-async def _user(user_id: str, db: aiosqlite.Connection) -> aiosqlite.Row:
-    async with db.execute(f"SELECT {_USER_COLUMNS} FROM users u WHERE u.id = ?", (user_id,)) as cur:
+async def _user(user_id: str, db: Db) -> Row:
+    async with db.execute(f"SELECT {_USER_COLUMNS} FROM users u WHERE u.id = %(id)s", {"id": user_id, "month": month()}) as cur:
         row = await cur.fetchone()
     if not row:
         raise not_found("Account")
     return row
 
 
-async def _other_active_admins(user_id: str, db: aiosqlite.Connection) -> int:
+async def _other_active_admins(user_id: str, db: Db) -> int:
     async with db.execute(
-        "SELECT COUNT(*) FROM users WHERE is_admin = 1 AND disabled_at IS NULL AND id != ?", (user_id,)
+        "SELECT COUNT(*) FROM users WHERE is_admin = 1 AND disabled_at IS NULL AND id != %s", (user_id,)
     ) as cur:
         return (await cur.fetchone())[0]
 
 
-async def _board(board_id: str, db: aiosqlite.Connection) -> aiosqlite.Row:
-    async with db.execute("SELECT * FROM whiteboards WHERE id = ?", (board_id,)) as cur:
+async def _board(board_id: str, db: Db) -> Row:
+    async with db.execute("SELECT * FROM whiteboards WHERE id = %s", (board_id,)) as cur:
         row = await cur.fetchone()
     if not row:
         raise not_found("Whiteboard")
@@ -82,17 +81,17 @@ async def list_users(
     page: int = Query(default=1, ge=1),
     per_page: int = Query(default=50, ge=1, le=100),
     admin: User = Depends(require_admin),
-    db: aiosqlite.Connection = Depends(get_db),
+    db: Db = WithDb,
 ) -> AdminPage:
-    where, params = "1", {"limit": per_page, "offset": (page - 1) * per_page}
+    where, params = "TRUE", {"month": month(), "limit": per_page, "offset": (page - 1) * per_page}
     if q.strip():
-        where = (r"(u.username LIKE :q ESCAPE '\' OR EXISTS (SELECT 1 FROM identities i"
-                 r" WHERE i.user_id = u.id AND lower(i.email) LIKE :q ESCAPE '\'))")
+        where = (r"(u.username ILIKE %(q)s ESCAPE '\' OR EXISTS (SELECT 1 FROM identities i"
+                 r" WHERE i.user_id = u.id AND i.email ILIKE %(q)s ESCAPE '\'))")
         params["q"] = _like(q)
     async with db.execute(f"SELECT COUNT(*) FROM users u WHERE {where}", params) as cur:
         total = (await cur.fetchone())[0]
     async with db.execute(
-        f"SELECT {_USER_COLUMNS} FROM users u WHERE {where} ORDER BY u.created_at DESC, u.id LIMIT :limit OFFSET :offset",
+        f"SELECT {_USER_COLUMNS} FROM users u WHERE {where} ORDER BY u.created_at DESC, u.id LIMIT %(limit)s OFFSET %(offset)s",
         params,
     ) as cur:
         rows = await cur.fetchall()
@@ -104,7 +103,7 @@ async def update_user(
     user_id: str,
     body: AdminUserUpdate,
     admin: User = Depends(require_admin),
-    db: aiosqlite.Connection = Depends(get_db),
+    db: Db = WithDb,
 ) -> AdminUserOut:
     """Make someone a site admin or not, let them use the AI chat or not, and turn their account off or on."""
     row = await _user(user_id, db)
@@ -117,17 +116,17 @@ async def update_user(
 
     log = lambda action: log_admin(db, admin.id, admin.username, action, "user", user_id, row["username"])  # noqa: E731
     if body.is_admin is not None and body.is_admin != bool(row["is_admin"]):
-        await db.execute("UPDATE users SET is_admin = ? WHERE id = ?", (int(body.is_admin), user_id))
+        await db.execute("UPDATE users SET is_admin = %s WHERE id = %s", (int(body.is_admin), user_id))
         await log("user.admin" if body.is_admin else "user.unadmin")
     if body.disabled is not None and body.disabled != bool(row["disabled_at"]):
         if body.disabled:  # also ends every session
-            await db.execute("UPDATE users SET disabled_at = ?, token_version = token_version + 1 WHERE id = ?", (_now(), user_id))
+            await db.execute("UPDATE users SET disabled_at = %s, token_version = token_version + 1 WHERE id = %s", (_now(), user_id))
         else:
-            await db.execute("UPDATE users SET disabled_at = NULL WHERE id = ?", (user_id,))
+            await db.execute("UPDATE users SET disabled_at = NULL WHERE id = %s", (user_id,))
         await log("user.disable" if body.disabled else "user.enable")
     if body.can_use_ai is not None and body.can_use_ai != bool(row["can_use_ai"]):
         await db.execute(  # removing it also stops a newly linked Google account bringing it back
-            "UPDATE users SET can_use_ai = ?, ai_blocked = ? WHERE id = ?", (int(body.can_use_ai), int(not body.can_use_ai), user_id)
+            "UPDATE users SET can_use_ai = %s, ai_blocked = %s WHERE id = %s", (int(body.can_use_ai), int(not body.can_use_ai), user_id)
         )
         await log("user.ai_on" if body.can_use_ai else "user.ai_off")
     if body.plan is not None:
@@ -139,7 +138,7 @@ async def update_user(
                 raise bad_request("plan_until must be a date, such as 2027-06-30.")
         # A plan set here replaces any Stripe subscription's hold on the account until Stripe next reports it
         await db.execute(
-            "UPDATE users SET plan = ?, plan_until = ?, stripe_subscription = NULL WHERE id = ?", (body.plan, until, user_id)
+            "UPDATE users SET plan = %s, plan_until = %s, stripe_subscription = NULL WHERE id = %s", (body.plan, until, user_id)
         )
         await log_admin(db, admin.id, admin.username, "user.plan", "user", user_id, row["username"],
                         f"{body.plan} until {until[:10]}" if until else body.plan)
@@ -154,7 +153,7 @@ def _tail(key: str) -> Optional[str]:
     return "…" + key[-4:] if key else None
 
 
-async def _ai_out(db: aiosqlite.Connection) -> AdminAIOut:
+async def _ai_out(db: Db) -> AdminAIOut:
     pin, pout = settings.prices()
     return AdminAIOut(
         enabled=settings.chat_enabled(), ready=settings.chat_ready(), model=settings.model(),
@@ -186,14 +185,14 @@ async def check_key(which: str, key: str) -> None:
 
 
 @router.get("/ai", response_model=AdminAIOut)
-async def get_ai(_: User = Depends(require_admin), db: aiosqlite.Connection = Depends(get_db)) -> AdminAIOut:
+async def get_ai(_: User = Depends(require_admin), db: Db = WithDb) -> AdminAIOut:
     """The AI chat's settings. Keys show only their last 4 characters."""
     return await _ai_out(db)
 
 
 @router.put("/ai", response_model=AdminAIOut)
 async def update_ai(
-    body: AdminAIUpdate, admin: User = Depends(require_admin), db: aiosqlite.Connection = Depends(get_db),
+    body: AdminAIUpdate, admin: User = Depends(require_admin), db: Db = WithDb,
 ) -> AdminAIOut:
     """Change the AI chat's settings. A new key is checked with its provider first; "" removes one set here."""
     changes: dict[str, Any] = {}
@@ -215,6 +214,7 @@ async def update_ai(
                 said.append(f"{which} key removed")
             continue
         if AI_KEY_CHECK:
+            await db.release()  # the provider can be slow
             await check_key(which, new)
         changes[f"{which}_key"] = new
         said.append(f"{which} key {_tail(new)}")
@@ -236,11 +236,11 @@ async def update_ai(
 async def sign_out_user(
     user_id: str,
     admin: User = Depends(require_admin),
-    db: aiosqlite.Connection = Depends(get_db),
+    db: Db = WithDb,
 ) -> None:
     """End every session of an account, including boards it has open."""
     row = await _user(user_id, db)
-    await db.execute("UPDATE users SET token_version = token_version + 1 WHERE id = ?", (user_id,))
+    await db.execute("UPDATE users SET token_version = token_version + 1 WHERE id = %s", (user_id,))
     await log_admin(db, admin.id, admin.username, "user.sign_out", "user", user_id, row["username"])
     await db.commit()
     await pubsub.publish_all({"type": ACCESS_CHANGED})
@@ -251,28 +251,28 @@ async def delete_user(
     user_id: str,
     boards: Literal["transfer", "delete"] = Query(description="Give the account's boards to you, or delete them"),
     admin: User = Depends(require_admin),
-    db: aiosqlite.Connection = Depends(get_db),
+    db: Db = WithDb,
 ) -> dict[str, int]:
     """Delete an account. Deleted boards go to you too, so an admin can restore them."""
     row = await _user(user_id, db)
     if user_id == admin.id:
         raise bad_request("You cannot delete your own account here.")
-    async with db.execute("SELECT id FROM whiteboards WHERE owner_id = ?", (user_id,)) as cur:
+    async with db.execute("SELECT id FROM whiteboards WHERE owner_id = %s", (user_id,)) as cur:
         owned = [r["id"] for r in await cur.fetchall()]
     async with db.execute(
-        "SELECT COUNT(*) FROM whiteboards WHERE owner_id = ? AND deleted_at IS NULL", (user_id,)
+        "SELECT COUNT(*) FROM whiteboards WHERE owner_id = %s AND deleted_at IS NULL", (user_id,)
     ) as cur:
         live = (await cur.fetchone())[0]
     if boards == "delete":
-        await db.execute("UPDATE whiteboards SET deleted_at = ? WHERE owner_id = ? AND deleted_at IS NULL", (_now(), user_id))
-    await db.execute("UPDATE whiteboards SET owner_id = ? WHERE owner_id = ?", (admin.id, user_id))
+        await db.execute("UPDATE whiteboards SET deleted_at = %s WHERE owner_id = %s AND deleted_at IS NULL", (_now(), user_id))
+    await db.execute("UPDATE whiteboards SET owner_id = %s WHERE owner_id = %s", (admin.id, user_id))
     if owned:  # an owner is not also a member
         await db.execute(
-            f"DELETE FROM members WHERE user_id = ? AND whiteboard_id IN ({','.join('?' * len(owned))})", (admin.id, *owned)
+            "DELETE FROM members WHERE user_id = %s AND whiteboard_id = ANY(%s)", (admin.id, owned)
         )
     for table in ("members", "identities", "visits"):
-        await db.execute(f"DELETE FROM {table} WHERE user_id = ?", (user_id,))
-    await db.execute("DELETE FROM users WHERE id = ?", (user_id,))
+        await db.execute(f"DELETE FROM {table} WHERE user_id = %s", (user_id,))
+    await db.execute("DELETE FROM users WHERE id = %s", (user_id,))
     detail = f"{live} boards " + ("given to " + admin.username if boards == "transfer" else "deleted")
     await log_admin(db, admin.id, admin.username, "user.delete", "user", user_id, row["username"], detail)
     await db.commit()
@@ -289,13 +289,13 @@ async def list_boards(
     page: int = Query(default=1, ge=1),
     per_page: int = Query(default=50, ge=1, le=100),
     admin: User = Depends(require_admin),
-    db: aiosqlite.Connection = Depends(get_db),
+    db: Db = WithDb,
 ) -> AdminPage:
     where = "w.deleted_at IS NULL" if status == "active" else "w.deleted_at IS NOT NULL"
     params: dict[str, Any] = {"limit": per_page, "offset": (page - 1) * per_page}
     if q.strip():
         # A link's name ends in random letters, so it matches only in full
-        where += r" AND (lower(w.title) LIKE :q ESCAPE '\' OR u.username LIKE :q ESCAPE '\' OR w.slug = :exact OR w.id = :exact)"
+        where += r" AND (w.title ILIKE %(q)s ESCAPE '\' OR u.username ILIKE %(q)s ESCAPE '\' OR w.slug = %(exact)s OR w.id = %(exact)s)"
         params.update(q=_like(q), exact=q.strip())
     joined = "FROM whiteboards w LEFT JOIN users u ON u.id = w.owner_id"
     async with db.execute(f"SELECT COUNT(*) {joined} WHERE {where}", params) as cur:
@@ -305,19 +305,19 @@ async def list_boards(
         "SELECT w.*, u.username AS owner_name,"
         " (SELECT COUNT(*) FROM members m WHERE m.whiteboard_id = w.id) AS people,"
         " (SELECT COALESCE(SUM(LENGTH(data)), 0) FROM images i WHERE i.whiteboard_id = w.id) AS image_bytes"
-        f" {joined} WHERE {where} ORDER BY {order} DESC, w.id LIMIT :limit OFFSET :offset",
+        f" {joined} WHERE {where} ORDER BY {order} DESC, w.id LIMIT %(limit)s OFFSET %(offset)s",
         params,
     ) as cur:
         rows = await cur.fetchall()
     return _page([AdminBoardOut(**{k: r[k] for k in AdminBoardOut.model_fields}) for r in rows], total, page, per_page)
 
 
-async def _find_account(name: str, db: aiosqlite.Connection) -> aiosqlite.Row:
+async def _find_account(name: str, db: Db) -> Row:
     row = await find_user(name, db)
     if row:
         return row
     async with db.execute(
-        "SELECT DISTINCT users.* FROM identities JOIN users ON users.id = user_id WHERE lower(email) = ?",
+        "SELECT DISTINCT users.* FROM identities JOIN users ON users.id = user_id WHERE lower(email) = %s",
         (name.strip().lower(),),
     ) as cur:
         rows = await cur.fetchall()
@@ -331,7 +331,7 @@ async def change_owner(
     board_id: str,
     body: AdminBoardUpdate,
     admin: User = Depends(require_admin),
-    db: aiosqlite.Connection = Depends(get_db),
+    db: Db = WithDb,
 ) -> AdminBoardOut:
     """Give a board to another account. The previous owner can still edit it."""
     board = await _board(board_id, db)
@@ -341,13 +341,13 @@ async def change_owner(
     if new["disabled_at"]:
         raise bad_request(f"{new['username']}'s account is turned off.")
     old: Optional[str] = board["owner_id"]
-    async with db.execute("SELECT username FROM users WHERE id = ?", (old,)) as cur:
+    async with db.execute("SELECT username FROM users WHERE id = %s", (old,)) as cur:
         old_row = await cur.fetchone()
-    await db.execute("UPDATE whiteboards SET owner_id = ? WHERE id = ?", (new["id"], board_id))
-    await db.execute("DELETE FROM members WHERE whiteboard_id = ? AND user_id = ?", (board_id, new["id"]))
+    await db.execute("UPDATE whiteboards SET owner_id = %s WHERE id = %s", (new["id"], board_id))
+    await db.execute("DELETE FROM members WHERE whiteboard_id = %s AND user_id = %s", (board_id, new["id"]))
     if old_row:
         await db.execute(
-            "INSERT INTO members (whiteboard_id, user_id, role, can_use_agent, added_at) VALUES (?, ?, 'editor', 0, ?)"
+            "INSERT INTO members (whiteboard_id, user_id, role, can_use_agent, added_at) VALUES (%s, %s, 'editor', 0, %s)"
             " ON CONFLICT (whiteboard_id, user_id) DO UPDATE SET role = 'editor'",
             (board_id, old, _now()),
         )
@@ -358,12 +358,12 @@ async def change_owner(
     return await _board_out(board_id, db)
 
 
-async def _board_out(board_id: str, db: aiosqlite.Connection) -> AdminBoardOut:
+async def _board_out(board_id: str, db: Db) -> AdminBoardOut:
     async with db.execute(
         "SELECT w.*, u.username AS owner_name,"
         " (SELECT COUNT(*) FROM members m WHERE m.whiteboard_id = w.id) AS people,"
         " (SELECT COALESCE(SUM(LENGTH(data)), 0) FROM images i WHERE i.whiteboard_id = w.id) AS image_bytes"
-        " FROM whiteboards w LEFT JOIN users u ON u.id = w.owner_id WHERE w.id = ?",
+        " FROM whiteboards w LEFT JOIN users u ON u.id = w.owner_id WHERE w.id = %s",
         (board_id,),
     ) as cur:
         r = await cur.fetchone()
@@ -374,13 +374,13 @@ async def _board_out(board_id: str, db: aiosqlite.Connection) -> AdminBoardOut:
 async def delete_board(
     board_id: str,
     admin: User = Depends(require_admin),
-    db: aiosqlite.Connection = Depends(get_db),
+    db: Db = WithDb,
 ) -> None:
     """Delete a board. Admins can restore it."""
     board = await _board(board_id, db)
     if board["deleted_at"]:
         raise bad_request("That board is already deleted.")
-    await db.execute("UPDATE whiteboards SET deleted_at = ? WHERE id = ?", (_now(), board_id))
+    await db.execute("UPDATE whiteboards SET deleted_at = %s WHERE id = %s", (_now(), board_id))
     await log_admin(db, admin.id, admin.username, "board.delete", "board", board_id, board["title"])
     await db.commit()
     await pubsub.publish(board_id, {"type": ACCESS_CHANGED})
@@ -390,7 +390,7 @@ async def delete_board(
 async def restore_board(
     board_id: str,
     admin: User = Depends(require_admin),
-    db: aiosqlite.Connection = Depends(get_db),
+    db: Db = WithDb,
 ) -> AdminBoardOut:
     """Bring back a deleted board. One whose owner no longer exists becomes yours."""
     board = await _board(board_id, db)
@@ -398,7 +398,7 @@ async def restore_board(
         raise bad_request("That board is not deleted.")
     await db.execute(
         "UPDATE whiteboards SET deleted_at = NULL,"
-        " owner_id = CASE WHEN owner_id IN (SELECT id FROM users) THEN owner_id ELSE ? END WHERE id = ?",
+        " owner_id = CASE WHEN owner_id IN (SELECT id FROM users) THEN owner_id ELSE %s END WHERE id = %s",
         (admin.id, board_id),
     )
     await log_admin(db, admin.id, admin.username, "board.restore", "board", board_id, board["title"])
@@ -413,13 +413,13 @@ async def admin_log(
     page: int = Query(default=1, ge=1),
     per_page: int = Query(default=50, ge=1, le=100),
     admin: User = Depends(require_admin),
-    db: aiosqlite.Connection = Depends(get_db),
+    db: Db = WithDb,
 ) -> AdminPage:
     """What site admins have done, newest first."""
     async with db.execute("SELECT COUNT(*) FROM admin_log") as cur:
         total = (await cur.fetchone())[0]
     async with db.execute(
-        "SELECT * FROM admin_log ORDER BY id DESC LIMIT ? OFFSET ?", (per_page, (page - 1) * per_page)
+        "SELECT * FROM admin_log ORDER BY id DESC LIMIT %s OFFSET %s", (per_page, (page - 1) * per_page)
     ) as cur:
         rows = await cur.fetchall()
     return _page([AdminLogOut(**{k: r[k] for k in AdminLogOut.model_fields}) for r in rows], total, page, per_page)

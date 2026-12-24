@@ -4,12 +4,11 @@ import uuid
 from datetime import datetime, timezone
 from typing import Any, Optional
 
-import aiosqlite
 from fastapi import APIRouter, Depends, Query
 from pydantic import ValidationError
 
 from ..auth import get_current_client
-from ..database import get_db
+from ..database import Db, WithDb
 from ..db_helpers import get_whiteboard
 from ..errors import bad_request, conflict, forbidden, unprocessable
 from ..locks import get_write_lock
@@ -132,16 +131,13 @@ def _apply_events(events: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
 
 
 async def load_elements(
-    wb_id: str, db: aiosqlite.Connection
+    wb_id: str, db: Db
 ) -> tuple[dict[str, dict[str, Any]], int]:
     """Return (element_id → element state, latest seq) for a board."""
-    skip = tuple(_SNAPSHOT_SKIP | _EPHEMERAL)
-    placeholders = ",".join("?" * len(skip))
     async with db.execute(
-        f"SELECT seq, type, payload, ts, client_id FROM events"
-        f" WHERE whiteboard_id = ? AND type NOT IN ({placeholders})"
-        f" ORDER BY seq ASC",
-        (wb_id, *skip),
+        "SELECT seq, type, payload, ts, client_id FROM events"
+        " WHERE whiteboard_id = %s AND type <> ALL(%s) ORDER BY seq ASC",
+        (wb_id, list(_SNAPSHOT_SKIP | _EPHEMERAL)),
     ) as cur:
         rows = await cur.fetchall()
 
@@ -150,7 +146,12 @@ async def load_elements(
     return _apply_events(ev_dicts), max((r["seq"] for r in rows), default=0)
 
 
-async def _check_deletes(events: list[EventIn], wb_id: str, client_id: str, db: aiosqlite.Connection) -> None:
+def _json_start(element_id: str) -> str:
+    """An id as json.dumps writes it, up to the first quote."""
+    return json.dumps(element_id)[1:].split('"', 1)[0]
+
+
+async def _check_deletes(events: list[EventIn], wb_id: str, client_id: str, db: Db) -> None:
     """Refuse to delete what someone else made."""
     ids: set[str] = set()
     for ev in events:
@@ -159,24 +160,31 @@ async def _check_deletes(events: list[EventIn], wb_id: str, client_id: str, db: 
             if not isinstance(named, list) or not all(isinstance(i, str) for i in named):
                 raise unprocessable("Invalid element.delete event.")
             ids.update(named)
-    todo = list(ids)
-    for start in range(0, len(todo), 500):
-        part = todo[start:start + 500]
-        creators: dict[str, Optional[str]] = {}
-        async with db.execute(
-            "SELECT client_id, payload FROM events WHERE whiteboard_id = ? AND type = 'element.create'"
-            f" AND json_extract(payload, '$.element_id') IN ({','.join('?' * len(part))}) ORDER BY seq",
-            (wb_id, *part),
-        ) as cur:
-            async for row in cur:
-                payload = json.loads(row["payload"])
-                creators.setdefault(payload["element_id"], _creator(row["client_id"], payload))
-        if any(by != client_id for by in creators.values()):
-            raise forbidden("Only the owner of the board can delete other people's work.")
+    if not ids:
+        return
+    # The payload is not read as JSON in SQL: PostgreSQL refuses some that we store, such as with
+    # \u0000 in it. Instead find where an id is written like one of these, up to its first quote,
+    # which may bring a few rows too many. Then compare here.
+    starts = list({_json_start(i) for i in ids})
+    async with db.execute(
+        "SELECT client_id, payload FROM events WHERE whiteboard_id = %s AND type = 'element.create' AND EXISTS"
+        " (SELECT 1 FROM unnest(string_to_array(payload, '\"element_id\": \"')) part WHERE split_part(part, '\"', 1) = ANY(%s))"
+        " ORDER BY seq",
+        (wb_id, starts),
+    ) as cur:
+        rows = await cur.fetchall()
+    creators: dict[str, Optional[str]] = {}
+    for row in rows:
+        payload = json.loads(row["payload"])
+        eid = payload.get("element_id")
+        if isinstance(eid, str) and eid in ids:
+            creators.setdefault(eid, _creator(row["client_id"], payload))
+    if any(by != client_id for by in creators.values()):
+        raise forbidden("Only the owner of the board can delete other people's work.")
 
 
 async def check_events(
-    events: list[EventIn], wb: dict[str, Any], client_id: str, db: aiosqlite.Connection
+    events: list[EventIn], wb: dict[str, Any], client_id: str, db: Db
 ) -> list[EventIn]:
     """Return the events that can be stored, refusing any the client may not make."""
     storable = [ev for ev in events if ev.type.value not in _EPHEMERAL]
@@ -197,16 +205,17 @@ async def check_events(
 
 
 async def append_events(
-    wb_id: str, client_id: str, events: list[EventIn], db: aiosqlite.Connection
+    wb_id: str, client_id: str, events: list[EventIn], db: Db
 ) -> list[EventAccepted]:
     """Store events under the board's write lock, then broadcast them."""
     now = datetime.now(timezone.utc).isoformat()
     accepted: list[EventAccepted] = []
     broadcast: list[dict[str, Any]] = []
 
+    await db.release()  # wait for the lock without a connection, which whoever has the lock may need
     async with get_write_lock(wb_id):
         async with db.execute(
-            "SELECT COALESCE(MAX(seq), 0) FROM events WHERE whiteboard_id = ?", (wb_id,)
+            "SELECT COALESCE(MAX(seq), 0) FROM events WHERE whiteboard_id = %s", (wb_id,)
         ) as cur:
             seq: int = (await cur.fetchone())[0]
 
@@ -214,7 +223,7 @@ async def append_events(
         ids = [ev.id for ev in events if ev.id]
         if ids:
             async with db.execute(
-                f"SELECT id, seq, whiteboard_id, client_id FROM events WHERE id IN ({','.join('?' * len(ids))})", ids
+                "SELECT id, seq, whiteboard_id, client_id FROM events WHERE id = ANY(%s)", (ids,)
             ) as cur:
                 async for row in cur:
                     if row["whiteboard_id"] != wb_id or row["client_id"] != client_id:
@@ -231,7 +240,7 @@ async def append_events(
             known[evt_id] = seq
             await db.execute(
                 "INSERT INTO events (id, whiteboard_id, seq, ts, client_id, type, payload)"
-                " VALUES (?, ?, ?, ?, ?, ?, ?)",
+                " VALUES (%s, %s, %s, %s, %s, %s, %s)",
                 (evt_id, wb_id, seq, now, client_id, ev.type.value, json.dumps(ev.payload)),
             )
             accepted.append(EventAccepted(seq=seq, id=evt_id, client_event_id=client_event_id))
@@ -250,13 +259,13 @@ async def append_events(
                 if "metadata" in p:
                     wb_cols["metadata"] = json.dumps(p["metadata"])
                 if wb_cols:
-                    set_clause = ", ".join(f"{k} = ?" for k in wb_cols)
+                    set_clause = ", ".join(f"{k} = %s" for k in wb_cols)
                     await db.execute(
-                        f"UPDATE whiteboards SET {set_clause} WHERE id = ?",
+                        f"UPDATE whiteboards SET {set_clause} WHERE id = %s",
                         [*wb_cols.values(), wb_id],
                     )
 
-        await db.execute("UPDATE whiteboards SET updated_at = ? WHERE id = ?", (now, wb_id))
+        await db.execute("UPDATE whiteboards SET updated_at = %s WHERE id = %s", (now, wb_id))
         await db.commit()
 
     for msg in broadcast:
@@ -273,7 +282,7 @@ async def append_events(
 async def get_snapshot(
     id_or_slug: str,
     client_id: str = Depends(get_current_client),
-    db: aiosqlite.Connection = Depends(get_db),
+    db: Db = WithDb,
 ) -> SnapshotOut:
     wb = await get_whiteboard(id_or_slug, db, client_id)
     wb_id: str = wb["id"]
@@ -300,43 +309,43 @@ async def list_events(
     limit: int = Query(default=100, ge=1, le=1000),
     cursor: Optional[str] = Query(default=None),
     client_id: str = Depends(get_current_client),
-    db: aiosqlite.Connection = Depends(get_db),
+    db: Db = WithDb,
 ) -> EventsListOut:
     wb = await get_whiteboard(id_or_slug, db, client_id)
     wb_id: str = wb["id"]
 
-    conds = ["whiteboard_id = ?"]
+    conds = ["whiteboard_id = %s"]
     params: list[Any] = [wb_id]
 
     effective_since = _decode_cursor(cursor) if cursor else since_seq
     if effective_since is not None:
-        conds.append("seq > ?")
+        conds.append("seq > %s")
         params.append(effective_since)
     elif since is not None:
-        conds.append("ts >= ?")
+        conds.append("ts >= %s")
         params.append(since)
 
     if until_seq is not None:
-        conds.append("seq <= ?")
+        conds.append("seq <= %s")
         params.append(until_seq)
     elif until is not None:
-        conds.append("ts <= ?")
+        conds.append("ts <= %s")
         params.append(until)
 
     if types:
         type_list = [t.strip() for t in types.split(",")]
-        conds.append(f"type IN ({','.join('?' * len(type_list))})")
-        params.extend(type_list)
+        conds.append("type = ANY(%s)")
+        params.append(type_list)
 
     if client_id_filter:
-        conds.append("client_id = ?")
+        conds.append("client_id = %s")
         params.append(client_id_filter)
 
     where = " AND ".join(conds)
     params.append(limit + 1)
 
     async with db.execute(
-        f"SELECT * FROM events WHERE {where} ORDER BY seq ASC LIMIT ?", params
+        f"SELECT * FROM events WHERE {where} ORDER BY seq ASC LIMIT %s", params
     ) as cur:
         rows = await cur.fetchall()
 
@@ -363,7 +372,7 @@ async def post_events(
     id_or_slug: str,
     body: EventsBatchIn,
     client_id: str = Depends(get_current_client),
-    db: aiosqlite.Connection = Depends(get_db),
+    db: Db = WithDb,
 ) -> EventsBatchOut:
     wb = await get_whiteboard(id_or_slug, db, client_id, need="editor")
     wb_id: str = wb["id"]

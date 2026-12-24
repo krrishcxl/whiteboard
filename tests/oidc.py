@@ -1,4 +1,4 @@
-import harness as cdp, asyncio, base64, hashlib, json, os, sys, requests, sqlite3, subprocess, threading, time, jwt
+import harness as cdp, asyncio, base64, hashlib, json, os, sys, requests, subprocess, threading, time, jwt
 cdp.use_port(55683)
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit, urlencode
@@ -27,7 +27,7 @@ def who(sub,email=None,ver=True,**k): F["claims"]={"sub":sub,**({"email":email,"
 def go(s=None,q=""):
     s=s or requests.Session(); r=s.get(f"{B}/auth/oauth/sso/start{q}"); u=urlsplit(r.url); return s,parse_qs(u.query).get("auth",[""])[0],s.get(B+"/auth/me").json()["user"]
 async def t(c):
-    db=cdp.CTL["db"]; adm=lambda *a: subprocess.run([PY,"-W","ignore","-m","server.admin",*a],cwd=cdp.ROOT,env={**os.environ,"DATABASE_PATH":db},text=True,capture_output=True)
+    adm=lambda *a: subprocess.run([PY,"-W","ignore","-m","server.admin",*a],cwd=cdp.ROOT,env=cdp.env(),text=True,capture_output=True)
     T=asyncio.to_thread
     who("s1","Kim.Lee@corp.test"); s,a,u=await T(go); ok("allowed domain joins",a=="" and u["username"]=="kim.lee" and u["linked"]==["sso"] and not u["has_password"],(a,u))
     ok("request has PKCE, nonce, right address",F["seen"]["code_challenge_method"]=="S256" and F["seen"]["nonce"] and F["seen"]["redirect_uri"]==B+"/auth/oauth/sso/callback")
@@ -58,7 +58,7 @@ async def t(c):
     who("o1","owner@gone.test"); s=lin("owner"); _,a,u=await T(go,s,"?link=true"); ok("connect to existing account",a=="linked" and u["username"]=="owner" and u["linked"]==["sso"] and u["has_password"],(a,u)); ok("then sign in with it",(await T(go))[2]["username"]=="owner")
     _,a,u=await T(go,lin("other"),"?link=true"); ok("cannot connect someone else's",a=="taken" and u["linked"]==[]); who("o2"); ok("one per account",(await T(go,s,"?link=true"))[1]=="taken"); ok("connect needs sign-in",(await T(go,None,"?link=true"))[1]=="expired")
     # Google specifics
-    sys.path.insert(0,cdp.ROOT); os.environ["SECRET_KEY"]="k"*40; import server.oidc as O
+    sys.path.insert(0,cdp.ROOT); os.environ.update(SECRET_KEY="k"*40,DATABASE_URL=cdp.CTL["db"]); import server.oidc as O
     g=O.Provider("google","Google",ISS,"cid","sec"); out=[]
     for e,hd in (("a@gmail.com",None),("a@corp.test",None),("a@corp.test","corp.test")):
         who("g",e,**({"hd":hd} if hd else {})); url,ck=await O.begin(g,"http://x/cb","",None); l=await T(lambda: requests.get(url,allow_redirects=False).headers["location"]); q={k:v[0] for k,v in parse_qs(urlsplit(l).query).items()}; i=await O.finish(g,q["code"],O.read_state(ck,g,q["state"])); out.append((i.email,i.domain))

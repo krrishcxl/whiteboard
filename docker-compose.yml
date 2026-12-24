@@ -4,11 +4,15 @@ services:
     restart: unless-stopped
     env_file: .env
     environment:
-      DATABASE_PATH: /data/whiteboard.db
+      DATA_DIR: /data
       BACKUP_DIR: /data/backups
       REQUIRE_HTTPS: "true"
     volumes:
       - board-data:/data
+    depends_on:
+      db:
+        condition: service_healthy
+        required: false  # it is not there when DATABASE_URL points somewhere else
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health')"]
       interval: 30s
@@ -27,21 +31,24 @@ services:
       - ./caddy:/etc/caddy/sites:ro
       - caddy-data:/data
 
-  # Streams every change to S3, so the boards survive losing the server.
-  # Off unless .env has COMPOSE_PROFILES=backup and LITESTREAM_BUCKET.
-  litestream:
-    image: litestream/litestream:0.5.21
-    profiles: [backup]
+  # PostgreSQL on this server. Off unless .env has COMPOSE_PROFILES=db and POSTGRES_PASSWORD; leave
+  # it off to use a database elsewhere, such as Amazon RDS. Only the app can reach it: no port is open
+  db:
+    image: postgres:17-alpine
+    profiles: [db]
     restart: unless-stopped
-    user: "1000"           # the app's user, so files it makes stay writable by the app
-    command: ["replicate", "-config", "/etc/litestream.yml"]
     environment:
-      LITESTREAM_BUCKET: ${LITESTREAM_BUCKET:-}
-      AWS_REGION: ${AWS_REGION:-us-east-1}
+      POSTGRES_USER: drawl
+      POSTGRES_DB: drawl
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-}
     volumes:
-      - board-data:/data
-      - ./litestream.yml:/etc/litestream.yml:ro
+      - pg-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "drawl", "-d", "drawl", "-h", "127.0.0.1"]
+      interval: 5s
+      start_period: 30s
 
 volumes:
   board-data:
+  pg-data:
   caddy-data:

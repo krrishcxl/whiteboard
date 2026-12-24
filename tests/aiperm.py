@@ -1,10 +1,10 @@
-import harness as cdp, requests, json, asyncio, subprocess, os, shutil, sqlite3, websockets
+import harness as cdp, requests, json, asyncio, subprocess, os, shutil, websockets
 cdp.use_port(55693)
 P=[0,0]
 def ok(n,c,i=""): P[0]+=bool(c); P[1]+=1; print("PASS" if c else "FAIL",n,"" if c else str(i)[:500],flush=True)
 R="http://127.0.0.1:55693"; B=R+"/api/v1"
-def cli(*a,db=None):
-    r=subprocess.run([cdp.PYTHON,"-W","ignore","-m","server.admin",*a],cwd=cdp.ROOT,env={**os.environ,"DATABASE_PATH":db or cdp.CTL["db"],"SECRET_KEY":""},capture_output=True,text=True,input="test-password-1\n"); return r.returncode,(r.stdout+r.stderr).strip()
+def cli(*a):
+    r=subprocess.run([cdp.PYTHON,"-W","ignore","-m","server.admin",*a],cwd=cdp.ROOT,env={**cdp.env(),"SECRET_KEY":""},capture_output=True,text=True,input="test-password-1\n"); return r.returncode,(r.stdout+r.stderr).strip()
 def hdr(u): return {"Authorization":"Bearer "+cdp.login_token(R,u)}
 async def t(c):
     cli("make-admin","tester")
@@ -49,11 +49,8 @@ async def t(c):
     rc,o=cli("remove-ai","newbie"); ok("and removes",rc==0 and agent("newbie",nb) is False,o)
     acts=[e["action"] for e in A("GET","/log",params={"per_page":100}).json()["data"]][::-1]
     ok("logged",[a for a in acts if a.startswith("user.ai")]==["user.ai_off","user.ai_on","user.ai_off","user.ai_on","user.ai_off","user.ai_on","user.ai_off"],acts)
-    # an older database: everyone keeps it
-    old=cdp.CTL["db"]+".old.db"; con=sqlite3.connect(old)
-    con.executescript("CREATE TABLE users (id TEXT PRIMARY KEY, username TEXT UNIQUE NOT NULL, password_hash TEXT NOT NULL, created_at TEXT NOT NULL, token_version INTEGER NOT NULL DEFAULT 0);INSERT INTO users VALUES ('u1','kim','x','2026-01-01',0),('u2','lee','x','2026-01-01',0);"); con.commit(); con.close()
-    rc,o=cli("list-users",db=old); con=sqlite3.connect(old); v=con.execute("select username,can_use_ai,is_admin from users order by 1").fetchall(); con.close()
-    ok("upgrade keeps it for everyone",rc==0 and v==[("kim",1,0),("lee",1,0)],(o,v))
+    # a command may be the first thing run on a new database, and may run beside the server. Moving old accounts' permission over is in pgcopy.py
+    rc,o=cli("list-users"); ok("commands work beside the server and change nothing",rc==0 and o.count("joined")==6 and [r[0] for r in cdp.sql("select can_use_ai from users where username in ('aaa','newbie','other') order by username")]==[1,0,1],o)
     # the admin screen
     await c.size(1300,850,False); await c.cmd("Page.navigate",url=R+"/"); await c.until("document.readyState==='complete'&&typeof S!=='undefined'&&!!S.userId")
     await c.js("openAdmin()"); await c.until("$('admin-list').children.length===6")

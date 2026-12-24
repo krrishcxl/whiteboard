@@ -3,6 +3,8 @@ import secrets
 from pathlib import Path
 
 from dotenv import load_dotenv
+from psycopg import ProgrammingError
+from psycopg.conninfo import conninfo_to_dict
 
 # Walk up from this file to find a .env (works from any cwd). Tests set WB_SKIP_DOTENV to stay clear of it
 if not os.getenv("WB_SKIP_DOTENV"):
@@ -40,8 +42,23 @@ if SECRET_KEY in ("", "change-me-to-a-random-secret", "dev-secret-change-in-prod
     SECRET_KEY = secrets.token_urlsafe(48)
     print("WARNING: SECRET_KEY is not set in .env. Using a temporary one until the next restart.")
 ALGORITHM: str = "HS256"
-DATABASE_PATH: str = os.getenv("DATABASE_PATH") or "whiteboard.db"
-BACKUP_DIR: str = os.getenv("BACKUP_DIR") or str(Path(DATABASE_PATH).parent / "backups")
+
+DATABASE_URL: str = os.getenv("DATABASE_URL", "").strip()
+if not DATABASE_URL.startswith(("postgresql://", "postgres://")):
+    raise SystemExit(
+        "Set DATABASE_URL to a PostgreSQL database, for example:\n"
+        "  DATABASE_URL=postgresql://drawl:PASSWORD@localhost:5432/drawl"
+    )
+try:
+    conninfo_to_dict(DATABASE_URL)
+except ProgrammingError:  # its message can show part of the password
+    raise SystemExit(
+        "DATABASE_URL is not a valid address. Special characters in the password must be"
+        " percent-encoded, for example %40 for @."
+    ) from None
+# Where settings.json and backups are kept
+DATA_DIR: str = os.getenv("DATA_DIR") or "data"
+BACKUP_DIR: str = os.getenv("BACKUP_DIR") or str(Path(DATA_DIR) / "backups")
 BACKUP_KEEP: int = int(os.getenv("BACKUP_KEEP") or 14)  # daily copies to keep; 0 turns them off
 # Turns on the chat panel and the endpoint behind it, which spends AI credit
 AI_ENABLED: bool = _flag("AI_ENABLED")

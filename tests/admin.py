@@ -4,7 +4,7 @@ P=[0,0]
 def ok(n,c,i=""): P[0]+=bool(c); P[1]+=1; print("PASS" if c else "FAIL",n,"" if c else str(i)[:500],flush=True)
 R="http://127.0.0.1:55690"; B=R+"/api/v1"
 def cli(*a):
-    r=subprocess.run([cdp.PYTHON,"-W","ignore","-m","server.admin",*a],cwd=cdp.ROOT,env={**os.environ,"DATABASE_PATH":cdp.CTL["db"],"SECRET_KEY":""},capture_output=True,text=True); return r.returncode,(r.stdout+r.stderr).strip()
+    r=subprocess.run([cdp.PYTHON,"-W","ignore","-m","server.admin",*a],cwd=cdp.ROOT,env={**cdp.env(),"SECRET_KEY":""},capture_output=True,text=True); return r.returncode,(r.stdout+r.stderr).strip()
 def hdr(u): return {"Authorization":"Bearer "+cdp.login_token(R,u)}
 def login(u): return requests.post(B+"/auth/login",json={"username":u,"password":"test-password-1"},headers={"Origin":R})
 async def closes(tok,board):

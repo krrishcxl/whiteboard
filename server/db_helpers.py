@@ -3,8 +3,8 @@ import time
 from datetime import datetime, timezone
 from typing import Any, Optional
 
-import aiosqlite
 
+from .database import Db, Row
 from .errors import forbidden, not_found
 
 _RANK = {"viewer": 0, "commenter": 1, "editor": 2, "owner": 3}
@@ -15,7 +15,7 @@ _REFUSALS = {
 }
 
 
-def row_to_wb(row: aiosqlite.Row) -> dict[str, Any]:
+def row_to_wb(row: Row) -> dict[str, Any]:
     return {
         "id": row["id"],
         "slug": row["slug"],
@@ -29,7 +29,7 @@ def row_to_wb(row: aiosqlite.Row) -> dict[str, Any]:
     }
 
 
-def with_access(row: aiosqlite.Row, client_id: str) -> Optional[dict[str, Any]]:
+def with_access(row: Row, client_id: str) -> Optional[dict[str, Any]]:
     """Add what this person may do to a board joined with their membership, or None if nothing.
 
     Someone invited by name to a shared board gets the better of the two roles. Site admins
@@ -57,13 +57,13 @@ def with_access(row: aiosqlite.Row, client_id: str) -> Optional[dict[str, Any]]:
 
 
 async def log_admin(
-    db: aiosqlite.Connection, actor_id: Optional[str], actor_name: str, action: str,
+    db: Db, actor_id: Optional[str], actor_name: str, action: str,
     target_type: str, target_id: str, target_name: str, detail: str = "",
 ) -> None:
     """Record something a site admin did. The caller commits."""
     await db.execute(
         "INSERT INTO admin_log (ts, actor_id, actor_name, action, target_type, target_id, target_name, detail)"
-        " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        " VALUES (%s, %s, %s, %s, %s, %s, %s, %s)",
         (datetime.now(timezone.utc).isoformat(), actor_id, actor_name, action, target_type, target_id, target_name, detail),
     )
 
@@ -71,7 +71,7 @@ async def log_admin(
 _admin_visits: dict[tuple[str, str], float] = {}
 
 
-async def _note_admin_visit(wb: dict[str, Any], client_id: str, db: aiosqlite.Connection) -> None:
+async def _note_admin_visit(wb: dict[str, Any], client_id: str, db: Db) -> None:
     """Log, at most hourly, that an admin used a board only their admin rights let them in to."""
     now = time.monotonic()
     if now - _admin_visits.get((client_id, wb["id"]), -1e9) < 3600:
@@ -80,7 +80,7 @@ async def _note_admin_visit(wb: dict[str, Any], client_id: str, db: aiosqlite.Co
         _admin_visits.clear()
     _admin_visits[(client_id, wb["id"])] = now
     async with db.execute(
-        "SELECT (SELECT username FROM users WHERE id = ?), (SELECT username FROM users WHERE id = ?)",
+        "SELECT (SELECT username FROM users WHERE id = %s), (SELECT username FROM users WHERE id = %s)",
         (client_id, wb["owner_id"]),
     ) as cur:
         actor, owner = await cur.fetchone()
@@ -90,7 +90,7 @@ async def _note_admin_visit(wb: dict[str, Any], client_id: str, db: aiosqlite.Co
 
 async def get_whiteboard(
     id_or_slug: str,
-    db: aiosqlite.Connection,
+    db: Db,
     client_id: str,
     need: str = "viewer",
 ) -> dict[str, Any]:
@@ -99,9 +99,9 @@ async def get_whiteboard(
     async with db.execute(
         "SELECT w.*, m.role AS member_role, m.can_use_agent AS member_agent,"
         " v.is_admin AS viewer_admin, v.disabled_at AS viewer_disabled, v.can_use_ai AS viewer_ai FROM whiteboards w"
-        " LEFT JOIN users v ON v.id = ?"
-        " LEFT JOIN members m ON m.whiteboard_id = w.id AND m.user_id = ?"
-        f" WHERE w.{column} = ? AND w.deleted_at IS NULL",
+        " LEFT JOIN users v ON v.id = %s"
+        " LEFT JOIN members m ON m.whiteboard_id = w.id AND m.user_id = %s"
+        f" WHERE w.{column} = %s AND w.deleted_at IS NULL",
         (client_id, client_id, id_or_slug),
     ) as cur:
         row = await cur.fetchone()

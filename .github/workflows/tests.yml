@@ -8,6 +8,15 @@ jobs:
   tests:
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:  # as in tests/harness.py; the database only ever holds made-up data
+          POSTGRES_USER: drawl
+          POSTGRES_DB: drawl
+          POSTGRES_PASSWORD: localtest
+        ports: ["127.0.0.1:5432:5432"]
+        options: --health-cmd "pg_isready -U drawl" --health-interval 5s --health-timeout 5s --health-retries 10
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -17,6 +26,12 @@ jobs:
         run: |
           python -m venv .venv
           .venv/bin/pip install -q -r requirements.txt
+      - name: PostgreSQL client tools as new as the server
+        run: |
+          sudo apt-get install -y -q postgresql-common > /dev/null
+          sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y > /dev/null
+          sudo apt-get install -y -q postgresql-client-17 > /dev/null
+          echo /usr/lib/postgresql/17/bin >> "$GITHUB_PATH"
       - name: Fonts for exports and previews
         run: |
           sudo apt-get install -y -q fonts-dejavu-core fonts-dejavu-extra fonts-noto-core fonts-noto-color-emoji libfribidi0 > /dev/null

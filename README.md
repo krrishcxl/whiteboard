@@ -13,13 +13,17 @@ pip install -r requirements.txt
 # 2. Copy and fill in .env
 cp .env.example .env
 
-# 3. Create your account (add --claim-boards to take over boards made before accounts existed)
+# 3. Start a PostgreSQL database for trying things out (needs Docker), as .env has it
+docker run -d --name drawl-pg -p 127.0.0.1:5432:5432 \
+  -e POSTGRES_USER=drawl -e POSTGRES_DB=drawl -e POSTGRES_PASSWORD=localtest postgres:17-alpine
+
+# 4. Create your account (add --claim-boards to take over boards made before accounts existed)
 python -m server.admin create-user NAME
 
-# 4. Start the server
+# 5. Start the server
 uvicorn server.main:app --reload
 
-# 5. Open the browser UI
+# 6. Open the browser UI
 open http://localhost:8000
 ```
 
@@ -42,12 +46,12 @@ whiteboard_ai/
 ├── server/                  # FastAPI backend
 │   ├── main.py              # App entry point, static file serving
 │   ├── config.py            # Env-var settings (loads .env)
-│   ├── database.py          # SQLite schema & FastAPI dependency
+│   ├── database.py          # PostgreSQL tables, connections and the one-server lock
 │   ├── auth.py              # Accounts, passwords, sessions
 │   ├── oidc.py              # Sign-in with Google and other providers
 │   ├── admin.py             # Command line: accounts and backups
-│   ├── backup.py            # Daily database copies
-│   ├── settings.py      # AI settings changed from Site admin, kept beside the database
+│   ├── backup.py            # Daily database backups
+│   ├── settings.py          # AI settings changed from Site admin, kept in DATA_DIR
 │   ├── plans.py             # Plans and their monthly AI chat limits
 │   ├── security.py          # HTTPS enforcement and headers
 │   ├── models.py            # Pydantic request / response models
@@ -69,6 +73,7 @@ whiteboard_ai/
 │   └── draw.py
 ├── tools/
 │   ├── deploy.sh            # deploy main to the server and check it
+│   ├── drawl_to_postgres.py # move the data of an older Drawl from SQLite
 │   └── scan_secrets.py      # look for secrets in staged changes before committing
 ├── CLAUDE.md                # rules and how-tos for Claude Code sessions
 ├── SPEC.md                  # Full technical specification
@@ -85,7 +90,7 @@ Copy `.env.example` to `.env`:
 
 ```
 SECRET_KEY=          # a long random value, see .env.example
-DATABASE_PATH=data/whiteboard.db
+DATABASE_URL=postgresql://drawl:localtest@127.0.0.1:5432/drawl
 
 AI_ENABLED=false     # true turns on the chat panel
 
@@ -103,7 +108,8 @@ ANTHROPIC_API_KEY=
 | Env var             | Default                 | Description                                  |
 |---------------------|-------------------------|----------------------------------------------|
 | `SECRET_KEY`        | random, per run         | JWT signing key. Set it so tokens survive a restart |
-| `DATABASE_PATH`     | `whiteboard.db`         | SQLite file path; `.env.example` uses `data/`  |
+| `DATABASE_URL`      | — (required)            | The PostgreSQL database: `postgresql://USER:PASSWORD@HOST:5432/NAME`. Percent-encode special characters in the password; add `?sslmode=require` for a database reached over a network |
+| `DATA_DIR`          | `data`                  | Folder for `settings.json` and backups       |
 | `AI_ENABLED`        | `false`                 | Turns on the chat panel and its `/draw` endpoint |
 | `OPENAI_API_KEY`    | —                       | Required when using OpenAI models            |
 | `ANTHROPIC_API_KEY` | —                       | Required when using Anthropic models         |
@@ -115,8 +121,8 @@ ANTHROPIC_API_KEY=
 | `OIDC_*`            | —                       | Another OpenID Connect provider, see below   |
 | `ALLOWED_EMAIL_DOMAINS` | —                   | Domains whose people may join through a provider |
 | `REQUIRE_HTTPS`     | `false`                 | Refuse plain http; set to `true` in production |
-| `BACKUP_KEEP`       | `14`                    | Daily database copies to keep; 0 turns them off |
-| `BACKUP_DIR`        | `backups` beside the database | Where the copies go                     |
+| `BACKUP_KEEP`       | `14`                    | Daily database backups to keep; 0 turns them off |
+| `BACKUP_DIR`        | `backups` in `DATA_DIR` | Where they go                                |
 
 ---
 
@@ -202,7 +208,7 @@ The chat stops for the month when either the chats or the tokens run out. To fit
 
 **Site-wide budget:** `AI_MONTHLY_BUDGET` (default `50`, in US dollars; `0` for none) is the most the whole site may spend on AI in a calendar month. Spending is worked out from the tokens used and the model's prices, `AI_PRICE_IN` and `AI_PRICE_OUT` in dollars per million tokens (defaults `2.5` and `10`, for `gpt-4o`); set them for your model. Once it is reached, the chat pauses for everyone except site admins until the next month. Admins see the month's spending in their account dialog. Set a spending limit at your AI provider too.
 
-**Changing AI settings from the web page:** site admins have an **AI** tab under Site admin. It turns the chat on or off and sets the model, the OpenAI and Anthropic API keys, the monthly budget and the model's prices. These take the place of the same settings in `.env` without a restart, and the chat's visibility changes for people when they next load the page. A new key is tried with its provider before it is saved (`AI_KEY_CHECK=false` skips that). Keys are shown only by their last 4 characters and are never written to the database, the activity log or backups: they are kept in `settings.json` beside the database (`SETTINGS_PATH` to move it), readable only by the server, like `.env`. Clearing a key set there brings back the one in `.env`, if any.
+**Changing AI settings from the web page:** site admins have an **AI** tab under Site admin. It turns the chat on or off and sets the model, the OpenAI and Anthropic API keys, the monthly budget and the model's prices. These take the place of the same settings in `.env` without a restart, and the chat's visibility changes for people when they next load the page. A new key is tried with its provider before it is saved (`AI_KEY_CHECK=false` skips that). Keys are shown only by their last 4 characters and are never written to the database, the activity log or backups: they are kept in `settings.json` in `DATA_DIR` (`SETTINGS_PATH` to move it), readable only by the server, like `.env`. Clearing a key set there brings back the one in `.env`, if any.
 
 A site admin can give anyone a plan, until a date or with no end, from the People tab. People can also upgrade themselves through Stripe:
 
@@ -222,40 +228,70 @@ python tests/run.py              # everything, about 5 minutes
 python tests/run.py admin mail   # some sets
 ```
 
-Each set starts the app with a fresh database and drives a headless Chrome, so Chrome must be installed (or set `CHROME` to its path). Tests never read `.env`. Logs and screenshots go to `tests/output/`. The same tests run on GitHub for every push.
+Each set makes its own PostgreSQL database, drops it afterwards, and drives a headless Chrome. So they need:
+
+- a PostgreSQL server: the one from [Quick start](#quick-start), or set `TEST_DATABASE_URL` to one where the account may create databases;
+- its client tools `psql` and `pg_dump`, at least as new as the server (`brew install libpq`, or `postgresql-client` on Linux);
+- Chrome (or set `CHROME` to its path).
+
+ Tests never read `.env`. Logs and screenshots go to `tests/output/`. The same tests run on GitHub for every push.
 
 ## Production
 
 On a server with Docker, and a domain name pointing at it:
 
 1. Copy `.env.example` to `.env`. Set `SECRET_KEY` and `DOMAIN`.
-2. `docker compose up -d --build`
-3. `docker compose exec app python -m server.admin create-user NAME`
+2. Choose the database, in `.env`:
+   - **on this server:** set `COMPOSE_PROFILES=db`, a long random `POSTGRES_PASSWORD` of letters and digits, and `DATABASE_URL=postgresql://drawl:THAT-PASSWORD@db:5432/drawl`;
+   - **in a container of its own,** here called `drawl-db`: put it on the app's Docker network (`docker network ls` shows it, usually `FOLDER_default`), use PostgreSQL 17 or older, and set `DATABASE_URL=postgresql://drawl:PASSWORD@drawl-db:5432/drawl`. Leave `COMPOSE_PROFILES` unset, and leave out `sslmode`, since the PostgreSQL image has no SSL set up;
+   - **elsewhere, such as Amazon RDS:** set `DATABASE_URL` to it, ending in `?sslmode=require`. Let only this server reach it.
+3. `docker compose up -d --build`
+4. `docker compose exec app python -m server.admin create-user NAME`
 
-Caddy gets and renews the https certificate; ports 80 and 443 must be open. To send other names here, such as `www` or a second domain, copy `caddy/redirect.caddy.example` to `caddy/redirect.caddy` and list them. Boards are in the `board-data` volume, which survives updates. `docker compose down -v` deletes it.
+Caddy gets and renews the https certificate; ports 80 and 443 must be open. To send other names here, such as `www` or a second domain, copy `caddy/redirect.caddy.example` to `caddy/redirect.caddy` and list them. Boards are in the database: the `pg-data` volume, if it is on this server. Backups and AI settings are in the `board-data` volume. Both survive updates; `docker compose down -v` deletes them.
 
 **Without Docker:** set `REQUIRE_HTTPS=true`, run `uvicorn server.main:app --host 127.0.0.1 --port 8000`, and put an https proxy such as Caddy or nginx in front. It must pass on `Host` and `X-Forwarded-Proto`, and support WebSockets. For text in previews and API exports, install the fonts and `libfribidi0` listed in the `Dockerfile`; without them, some scripts show as boxes or with letters unjoined.
 
-**One process:** live updates are kept in memory, so the server refuses to start a second process on the same database. Do not use `--workers`.
+**One process:** live updates are kept in memory, so the server refuses to start a second process on the same database. It holds a lock in the database to know, which needs a direct connection: a pooler such as PgBouncer must be in session mode. Do not use `--workers`.
 
-**Backups:** the server copies the database daily and keeps 14 copies. They are on the same disk, so copy them elsewhere too. To make one now: `python -m server.admin backup`. To restore, stop the server, replace the database file with a copy, delete any `-wal` and `-shm` files beside it, and start again.
+### Backups
 
-**Continuous backup to S3:** [Litestream](https://litestream.io) sends every change to an S3 bucket within 10 seconds, and keeps 7 days in which you can restore to any point. To turn it on, make a private bucket, let the server write to it (on AWS, a role on the server with `s3:ListBucket`, `s3:GetObject`, `s3:PutObject` and `s3:DeleteObject` on that bucket), add to `.env`:
+The server saves the whole database with `pg_dump` daily and keeps 14 backups, in `/data/backups` with Docker. To make one now: `docker compose exec app python -m server.admin backup`.
 
-```
-COMPOSE_PROFILES=backup
-LITESTREAM_BUCKET=my-board-backups
-AWS_REGION=us-east-1
-```
+To restore one, which replaces everything in the database:
 
-and run `docker compose up -d`. `docker compose logs litestream` shows what it sends. To restore:
-
-```
-docker compose stop app litestream
-docker compose run --rm litestream restore -o /data/restored.db s3://my-board-backups/whiteboard
+```bash
+docker compose stop app
+docker compose run --rm app sh -c 'pg_restore --clean --if-exists --no-owner --single-transaction -d "$DATABASE_URL" /data/backups/FILE'
+docker compose up -d
 ```
 
-Add `-timestamp 2026-01-31T09:00:00Z` for an earlier moment. Then, in the `board-data` volume, move `whiteboard.db` and its `-wal` and `-shm` files aside, rename `restored.db` to `whiteboard.db`, and `docker compose up -d`.
+**These backups are on the same server, up to a day old, and are lost with it.** Have another kind as well:
+
+- **Amazon RDS:** turn on automated backups. RDS can then restore to any moment in the days you keep, to within about 5 minutes of now.
+- **PostgreSQL on this server:** copy the newest file somewhere else on a schedule, for example with `aws s3 cp` to a private bucket. At most the time since the last backup is lost. To lose less, archive PostgreSQL's write-ahead log with a tool such as [WAL-G](https://github.com/wal-g/wal-g) or [pgBackRest](https://pgbackrest.org).
+
+Backups hold password hashes and private boards: keep them as private as the database. Try restoring one now and then.
+
+### Moving from SQLite
+
+Drawl used SQLite before. `tools/drawl_to_postgres.py` copies that data into an empty PostgreSQL database and then compares every value. It needs Python 3.8 and runs before the new version starts for the first time, since that creates the tables.
+
+1. Stop the old version, then copy its data out: `docker compose stop && docker compose cp app:/data old-data`. Keep `old-data` safe.
+2. Get the new version (`git pull`) and choose the database as in step 2 above. For one on this server, start only that: `docker compose up -d --wait db`.
+3. Copy. It must end with `SUCCESS`:
+
+   ```bash
+   # a database on this server
+   python3 tools/drawl_to_postgres.py old-data/whiteboard.db --psql "docker compose exec -T db psql -U drawl -d drawl"
+   # a container of its own, called drawl-db
+   python3 tools/drawl_to_postgres.py old-data/whiteboard.db --psql "docker exec -i drawl-db psql -U drawl -d drawl"
+   # one elsewhere, with its password in PGPASSWORD
+   PGSSLMODE=require python3 tools/drawl_to_postgres.py old-data/whiteboard.db --psql "docker run --rm -i -e PGPASSWORD -e PGSSLMODE postgres:17-alpine psql -h HOST -U drawl -d drawl"
+   ```
+4. Start the new version: `docker compose up -d --build --remove-orphans`.
+
+To go back, return to the old version and its settings: its SQLite file is still in the `board-data` volume. It will not have anything drawn since.
 
 ---
 
@@ -705,7 +741,7 @@ changes = requests.get(f"{BASE}/whiteboards/{board_id}/events",
 | Layer    | Technology                              |
 |----------|-----------------------------------------|
 | Server   | Python 3.11+, FastAPI, uvicorn, Pillow  |
-| Storage  | SQLite (WAL mode) via aiosqlite         |
+| Storage  | PostgreSQL via psycopg 3                |
 | Auth     | JWT (PyJWT, HS256)                      |
 | Frontend | Vanilla HTML / CSS / JS (no build step) |
 | AI CLI   | OpenAI SDK + Anthropic SDK              |
