@@ -1,7 +1,7 @@
 import harness as cdp, asyncio, io, requests, websockets, json
-cdp.use_port(55684)
+cdp.use_port(25684)
 from PIL import Image
-P="55684"; H="127.0.0.1:"+P; B=f"http://{H}/api/v1"; PW="test-password-1"
+P="25684"; H="127.0.0.1:"+P; B=f"http://{H}/api/v1"; PW="test-password-1"
 def ok(n,c,i=""): print("PASS" if c else "FAIL",n,i if not c else "")
 def hd(u): return {"Authorization":"Bearer "+requests.post(B+"/auth/token",json={"username":u,"password":PW}).json()["token"]}
 def el(i,x=50,y=50,c="#e03131"): return {"type":"element.create","payload":{"element_id":i,"type":"shape","z_index":1,"data":{"kind":"rect","x":x,"y":y,"w":300,"h":200,"color":c,"style":{"stroke":c,"fill":c,"width":3}}}}

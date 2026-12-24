@@ -4,7 +4,7 @@ from concurrent.futures import ThreadPoolExecutor
 import requests, websockets
 import harness as cdp
 
-P = 55699
+P = 25699
 B = f"http://127.0.0.1:{P}/api/v1"
 def ok(n, c, i=""): print("PASS" if c else "FAIL", n, "" if c else str(i)[:500], flush=True)
 

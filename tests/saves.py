@@ -1,6 +1,6 @@
 import harness as cdp, asyncio, json, requests, urllib.request, websockets
-cdp.use_port(55678)
-H="127.0.0.1:55678"; B=f"http://{H}/api/v1"
+cdp.use_port(25678)
+H="127.0.0.1:25678"; B=f"http://{H}/api/v1"
 def ok(n,c,i=""): print("PASS" if c else "FAIL",n,i)
 def tok(c): return requests.post(B+"/auth/token",json={"username":c,"password":"test-password-1"}).json()["token"]
 def hd(t): return {"Authorization":"Bearer "+t}

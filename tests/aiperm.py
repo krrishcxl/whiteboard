@@ -1,8 +1,8 @@
 import harness as cdp, requests, json, asyncio, subprocess, os, shutil, websockets
-cdp.use_port(55693)
+cdp.use_port(25693)
 P=[0,0]
 def ok(n,c,i=""): P[0]+=bool(c); P[1]+=1; print("PASS" if c else "FAIL",n,"" if c else str(i)[:500],flush=True)
-R="http://127.0.0.1:55693"; B=R+"/api/v1"
+R="http://127.0.0.1:25693"; B=R+"/api/v1"
 def cli(*a):
     r=subprocess.run([cdp.PYTHON,"-W","ignore","-m","server.admin",*a],cwd=cdp.ROOT,env={**cdp.env(),"SECRET_KEY":""},capture_output=True,text=True,input="test-password-1\n"); return r.returncode,(r.stdout+r.stderr).strip()
 def hdr(u): return {"Authorization":"Bearer "+cdp.login_token(R,u)}
@@ -18,7 +18,7 @@ async def t(c):
     H["newbie"]=hdr("newbie"); nb=mk("newbie","new one"); ok("so not even on their own board",agent("newbie",nb) is False)
     ob=mk("other","other's"); ok("existing accounts have it",users()["other"]["can_use_ai"] and agent("other",ob) is True)
     ok("others can't change it",A("PATCH",f"/users/{ids['other']}","owner",json={"can_use_ai":False}).status_code==403)
-    ws=await websockets.connect(f"ws://127.0.0.1:55693/api/v1/whiteboards/{ob}/ws?token={H['other']['Authorization'][7:]}"); await ws.send('{"type":"subscribe","since_seq":0,"role":"owner","can_use_agent":true}')
+    ws=await websockets.connect(f"ws://127.0.0.1:25693/api/v1/whiteboards/{ob}/ws?token={H['other']['Authorization'][7:]}"); await ws.send('{"type":"subscribe","since_seq":0,"role":"owner","can_use_agent":true}')
     r=A("PATCH",f"/users/{ids['other']}",json={"can_use_ai":False}); ok("admin removes it",r.ok and r.json()["can_use_ai"] is False,r.text)
     ok("gone on their own board",agent("other",ob) is False)
     ok("and in their board list",[b["can_use_agent"] for b in requests.get(B+"/whiteboards",headers=H["other"]).json()["data"]]==[False])

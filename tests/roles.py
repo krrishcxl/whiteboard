@@ -1,9 +1,9 @@
 import harness as cdp, requests, json, asyncio, websockets
-cdp.use_port(55688)
+cdp.use_port(25688)
 P=[0,0]; L="[...S.elements.values()].filter(e=>!e.deleted)"
 def ok(n,c,i=""): P[0]+=bool(c); P[1]+=1; print("PASS" if c else "FAIL",n,"" if c else i)
 async def t(c):
-    R="http://127.0.0.1:55688"; B=R+"/api/v1"
+    R="http://127.0.0.1:25688"; B=R+"/api/v1"
     H={u:{"Authorization":"Bearer "+cdp.login_token(R,u)} for u in ("tester","owner","other","agent")}
     ID={u:requests.get(B+"/auth/me",headers=H[u]).json()["user"]["id"] for u in H}
     new=lambda v="private",u="owner",**k: requests.post(B+"/whiteboards",headers=H[u],json={"title":"Plan "+v,"visibility":v,**k}).json()["id"]

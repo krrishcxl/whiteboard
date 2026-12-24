@@ -1,10 +1,10 @@
 import harness as cdp, json, asyncio
-cdp.use_port(55691)
+cdp.use_port(25691)
 L="[...S.elements.values()].filter(e=>!e.deleted)"
 P=[0,0]
 def ok(n,c,i=""): P[0]+=bool(c); P[1]+=1; print("PASS" if c else "FAIL",n,"" if c else i)
 async def t(c):
-    B="http://127.0.0.1:55691"
+    B="http://127.0.0.1:25691"
     async def mouse(ty,x,y,mod=0,btn="left",buttons=0,n=1,**k): await c.cmd("Input.dispatchMouseEvent",type=ty,x=x,y=y,button=btn,buttons=buttons,clickCount=n,modifiers=mod,**k)
     async def drag(a,b,mod=0,up=True):
         await mouse("mousePressed",*a,mod,buttons=1)

@@ -1,5 +1,5 @@
 import harness as cdp, requests, io, json, base64, asyncio, xml.dom.minidom as X
-cdp.use_port(55687)
+cdp.use_port(25687)
 from PIL import Image, ImageDraw
 P=[0,0]
 L="[...S.elements.values()].filter(e=>!e.deleted)"
@@ -7,8 +7,8 @@ def ok(n,c,i=""): P[0]+=bool(c); P[1]+=1; print("PASS" if c else "FAIL",n,"" if 
 def pic(w,h,fmt="PNG",mode="RGB",col=(220,40,40),**k):
     im=Image.new(mode,(w,h),col); b=io.BytesIO(); im.save(b,fmt,**k); return b.getvalue()
 async def t(c):
-    B="http://127.0.0.1:55687/api/v1"
-    def who(u): s=requests.Session(); s.headers["Authorization"]="Bearer "+cdp.login_token("http://127.0.0.1:55687",u); return s
+    B="http://127.0.0.1:25687/api/v1"
+    def who(u): s=requests.Session(); s.headers["Authorization"]="Bearer "+cdp.login_token("http://127.0.0.1:25687",u); return s
     me,other=who("tester"),who("other")
     new=lambda v="private": me.post(B+"/whiteboards",json={"title":"Pics","visibility":v}).json()["id"]
     up=lambda b,d,s=me: s.post(f"{B}/whiteboards/{b}/images",data=d,headers={"Content-Type":"image/png"})
@@ -33,7 +33,7 @@ async def t(c):
     s=me.get(f"{B}/whiteboards/{e}/export?format=svg").content; X.parseString(s); ok("svg export",s.count(b"<image ")==2 and b"data:image/png;base64," in s); ok("preview",me.get(f"{B}/whiteboards/{e}/export?max_side=100").status_code==200)
 
     # browser
-    await c.size(1400,850,False); await c.cmd("Page.navigate",url="http://127.0.0.1:55687/"); await c.until("document.readyState==='complete'&&typeof S!=='undefined'&&!!S.userId")
+    await c.size(1400,850,False); await c.cmd("Page.navigate",url="http://127.0.0.1:25687/"); await c.until("document.readyState==='complete'&&typeof S!=='undefined'&&!!S.userId")
     await c.js("createBoard()"); await c.until("S.wsReady&&$('home').hidden")
     await c.js("""window.mk=(w,h,type='image/png',name='a.png')=>new Promise(d=>{const k=document.createElement('canvas');k.width=w;k.height=h;const x=k.getContext('2d');x.fillStyle='#2f9e44';x.fillRect(0,0,w,h);k.toBlob(b=>d(new File([b],name,{type})),'image/png')});
       window.fire=(t,fs,data={})=>{const dt=window.dt=new DataTransfer();fs.forEach(f=>dt.items.add(f));for(const k in data)dt.setData(k,data[k]);document.body.dispatchEvent(new ClipboardEvent(t,{clipboardData:dt,bubbles:true,cancelable:true}))};0""")

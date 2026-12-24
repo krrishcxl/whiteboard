@@ -5,7 +5,7 @@ os.environ.update(AI_ENABLED="true", AI_KEY_CHECK="false", STRIPE_WEBHOOK_SECRET
                   STRIPE_LINK_PRO_MONTHLY="https://buy.stripe.com/test_pm", STRIPE_LINK_TEAM_YEARLY="https://buy.stripe.com/test_ty",
                   STRIPE_PORTAL_URL="https://billing.stripe.com/p/login/test_x")
 import harness as cdp
-P = 55697; cdp.use_port(P)
+P = 25697; cdp.use_port(P)
 R = f"http://127.0.0.1:{P}"
 def ok(n, c, i=""): print("PASS" if c else "FAIL", n, "" if c else str(i)[:300], flush=True)
 q = cdp.sql

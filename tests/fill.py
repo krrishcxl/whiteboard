@@ -1,13 +1,13 @@
 import os; os.environ["AI_ENABLED"]="true"
 import harness as cdp, urllib.request
-cdp.use_port(55675)
+cdp.use_port(25675)
 L="[...S.elements.values()].filter(e=>!e.deleted)"
 def ok(n,c,i=""): print("PASS" if c else "FAIL",n,i)
 async def t(c):
     for u in ("/","/static/app.js","/static/style.css"):
-        ok("no-cache "+u, urllib.request.urlopen("http://127.0.0.1:55675"+u).headers["cache-control"]=="no-cache")
+        ok("no-cache "+u, urllib.request.urlopen("http://127.0.0.1:25675"+u).headers["cache-control"]=="no-cache")
     await c.size(1400,850,False)
-    await c.cmd("Page.navigate",url="http://127.0.0.1:55675/"); await c.until("document.readyState==='complete'&&typeof S!=='undefined'&&!!S.userId")
+    await c.cmd("Page.navigate",url="http://127.0.0.1:25675/"); await c.until("document.readyState==='complete'&&typeof S!=='undefined'&&!!S.userId")
     await c.js("createBoard()"); await c.until("S.wsReady")
     await c.click(*await c.center("#btn-chat")); a=await c.js("$('chat').hidden"); await c.click(*await c.center("#btn-chat")); ok("chat toggles",a and not await c.js("$('chat').hidden"))
     await c.js("selectTool('rect',true)"); await c.drag((250,120),(400,220))

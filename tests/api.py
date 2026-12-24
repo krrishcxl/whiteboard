@@ -1,7 +1,7 @@
 import harness as cdp, requests, io, json, time, xml.dom.minidom as X
-cdp.use_port(55677)
+cdp.use_port(25677)
 from PIL import Image, ImageChops, ImageStat
-B="http://127.0.0.1:55677/api/v1"
+B="http://127.0.0.1:25677/api/v1"
 def ok(n,c,i=""): print("PASS" if c else "FAIL",n,i)
 def el(i,t,z,d): return {"type":"element.create","payload":{"element_id":i,"type":t,"z_index":z,"data":d}}
 EV=[el('a','shape',0,dict(kind='rect',x=-600,y=-300,w=300,h=200,color='#1971c2',style=dict(stroke='#1971c2',fill='#ffd43b',width=4))),
@@ -31,7 +31,7 @@ async def t(c):
     ok("headers map to board",px(-320,-120)==(255,212,59) and px(-500,-200)==(255,255,255) and px(-500,60)==(0xc2,0x25,0x5c),(px(-320,-120),px(-500,60)))
     sv=s.get(U,params={"format":"svg"}); X.parseString(sv.content); ok("svg parses",sv.headers["content-type"].startswith("image/svg"))
     # compare with the browser's own export
-    await c.cmd("Page.navigate",url="http://127.0.0.1:55677/#"+wb["slug"]); await c.until("document.readyState==='complete'&&typeof S!=='undefined'&&!!S.wsReady")
+    await c.cmd("Page.navigate",url="http://127.0.0.1:25677/#"+wb["slug"]); await c.until("document.readyState==='complete'&&typeof S!=='undefined'&&!!S.wsReady")
     import base64
     br=Image.open(io.BytesIO(base64.b64decode((await c.js("renderExport().toDataURL()")).split(",")[1]))).convert("RGB")
     sb=await c.js("(async t=>{const i=new Image();i.src='data:image/svg+xml;base64,'+t;await i.decode();const k=document.createElement('canvas');k.width=i.width*2;k.height=i.height*2;const x=k.getContext('2d');x.drawImage(i,0,0,k.width,k.height);return k.toDataURL()})('"+base64.b64encode(sv.content).decode()+"')")

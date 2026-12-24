@@ -1,11 +1,11 @@
 import harness as cdp, os, glob, struct, asyncio, shutil
-cdp.use_port(55676)
+cdp.use_port(25676)
 D=cdp.SP+"/dl"; shutil.rmtree(D,ignore_errors=True); os.makedirs(D)
 def ok(n,c,i=""): print("PASS" if c else "FAIL",n,i)
 async def t(c):
     await c.cmd("Browser.setDownloadBehavior",behavior="allow",downloadPath=D)
     await c.size(1400,850,False)
-    await c.cmd("Page.navigate",url="http://127.0.0.1:55676/"); await c.until("document.readyState==='complete'&&typeof S!=='undefined'&&!!S.userId")
+    await c.cmd("Page.navigate",url="http://127.0.0.1:25676/"); await c.until("document.readyState==='complete'&&typeof S!=='undefined'&&!!S.userId")
     await c.js("createBoard()"); await c.until("S.wsReady"); ok("disabled when empty",await c.js("$('btn-export').disabled"))
     await c.js("""(()=>{S.boardTitle='My: board/1';
       addLocal('a','shape',0,{kind:'rect',x:-900,y:-300,w:300,h:200,color:'#1971c2',style:{stroke:'#1971c2',fill:'#ffd43b',width:4}});

@@ -1,6 +1,6 @@
 import harness as cdp, asyncio, json, os, requests, stat, subprocess, time, jwt, websockets, glob, socket
-cdp.use_port(55682)
-P="55682"; H="127.0.0.1:"+P; B=f"http://{H}/api/v1"; PW="test-password-1"; PY=cdp.PYTHON
+cdp.use_port(25682)
+P="25682"; H="127.0.0.1:"+P; B=f"http://{H}/api/v1"; PW="test-password-1"; PY=cdp.PYTHON
 cdp.CTL["nologin"]=True
 def ok(n,c,i=""): print("PASS" if c else "FAIL",n,i if not c or i else "")
 def tk(u,p=PW,b=B): return requests.post(b+"/auth/token",json={"username":u,"password":p})

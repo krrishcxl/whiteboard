@@ -1,14 +1,14 @@
 import harness as cdp, requests, json, asyncio, subprocess, os, websockets
-cdp.use_port(55690)
+cdp.use_port(25690)
 P=[0,0]
 def ok(n,c,i=""): P[0]+=bool(c); P[1]+=1; print("PASS" if c else "FAIL",n,"" if c else str(i)[:500],flush=True)
-R="http://127.0.0.1:55690"; B=R+"/api/v1"
+R="http://127.0.0.1:25690"; B=R+"/api/v1"
 def cli(*a):
     r=subprocess.run([cdp.PYTHON,"-W","ignore","-m","server.admin",*a],cwd=cdp.ROOT,env={**cdp.env(),"SECRET_KEY":""},capture_output=True,text=True); return r.returncode,(r.stdout+r.stderr).strip()
 def hdr(u): return {"Authorization":"Bearer "+cdp.login_token(R,u)}
 def login(u): return requests.post(B+"/auth/login",json={"username":u,"password":"test-password-1"},headers={"Origin":R})
 async def closes(tok,board):
-    async with websockets.connect(f"ws://127.0.0.1:55690/api/v1/whiteboards/{board}/ws?token={tok}") as ws:
+    async with websockets.connect(f"ws://127.0.0.1:25690/api/v1/whiteboards/{board}/ws?token={tok}") as ws:
         await ws.send('{"type":"subscribe","since_seq":0}')
         return ws
 async def t(c):
@@ -42,7 +42,7 @@ async def t(c):
     r=A("POST",f"/boards/{pv}/restore"); ok("restore board",r.ok and requests.get(f"{B}/whiteboards/{pv}",headers=H["owner"]).json()["role"]=="owner" and A("POST",f"/boards/{pv}/restore").status_code==400)
     ok("unknown board",A("DELETE","/boards/wb_nope").status_code==404)
     # turning off ends sessions, including live ones
-    ws=await websockets.connect(f"ws://127.0.0.1:55690/api/v1/whiteboards/{O2}/ws?token={H['other']['Authorization'][7:]}"); await ws.send('{"type":"subscribe","since_seq":0}')
+    ws=await websockets.connect(f"ws://127.0.0.1:25690/api/v1/whiteboards/{O2}/ws?token={H['other']['Authorization'][7:]}"); await ws.send('{"type":"subscribe","since_seq":0}')
     r=A("PATCH",f"/users/{ids['other']}",json={"disabled":True}); ok("turn off",r.ok and r.json()["disabled"],r.text)
     try:
         async with asyncio.timeout(5):
@@ -55,7 +55,7 @@ async def t(c):
     ok("can't own boards while off",A("PATCH",f"/boards/{pv}",json={"owner":"other"}).status_code==400)
     r=A("PATCH",f"/users/{ids['other']}",json={"disabled":False}); ok("turn on",r.ok and not r.json()["disabled"] and login("other").ok and requests.get(B+"/whiteboards",headers=H["other"]).status_code==401)
     H["other"]=hdr("other")
-    ws=await websockets.connect(f"ws://127.0.0.1:55690/api/v1/whiteboards/{O2}/ws?token={H['aaa']['Authorization'][7:]}"); await ws.send('{"type":"subscribe","since_seq":0}')
+    ws=await websockets.connect(f"ws://127.0.0.1:25690/api/v1/whiteboards/{O2}/ws?token={H['aaa']['Authorization'][7:]}"); await ws.send('{"type":"subscribe","since_seq":0}')
     ok("sign out everywhere",A("POST",f"/users/{ids['aaa']}/sign-out").status_code==204 and requests.get(B+"/whiteboards",headers=H["aaa"]).status_code==401)
     try:
         async with asyncio.timeout(5):

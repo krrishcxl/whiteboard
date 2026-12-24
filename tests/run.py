@@ -26,7 +26,7 @@ def run_set(name):
         code = subprocess.run([PYTHON, "-W", "ignore", str(HERE / f"{name}.py")], cwd=ROOT, env=ENV, stdout=log, stderr=subprocess.STDOUT, timeout=900).returncode
     text = (OUT / f"{name}.txt").read_text(errors="replace")
     passed, failed = len(re.findall(r"^PASS", text, re.M)), re.findall(r"^FAIL.*", text, re.M)
-    crash = [l for l in text.splitlines() if re.match(r"^[A-Za-z_.]*(Error|Exception)\b", l)] if code else []
+    crash = [l for l in text.splitlines() if re.match(r"^([A-Za-z_.]*(Error|Exception)|ERROR)\b", l)] if code else []
     return name, passed, failed, code, crash, time.time() - t
 
 

@@ -4,7 +4,7 @@ from pathlib import Path
 import requests
 import harness as cdp
 
-P = 55702
+P = 25702
 B = f"http://127.0.0.1:{P}/api/v1"
 def ok(n, c, i=""): print("PASS" if c else "FAIL", n, "" if c else str(i)[:600], flush=True)
 tmp = tempfile.TemporaryDirectory(prefix="wb-test-"); D = Path(tmp.name)

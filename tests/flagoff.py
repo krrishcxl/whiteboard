@@ -1,6 +1,6 @@
 import sys,os
 on="off"=="on"; os.environ["AI_ENABLED"]="true" if on else ""
-import harness as cdp; P=55680; cdp.use_port(P)
+import harness as cdp; P=25680; cdp.use_port(P)
 import requests
 B=f"http://127.0.0.1:{P}/api/v1"; tag="on " if on else "off"
 def ok(n,c,i=""): print("PASS" if c else "FAIL",tag,n,i)

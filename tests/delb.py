@@ -1,8 +1,8 @@
 import harness as cdp, requests, json, asyncio, websockets
-cdp.use_port(55692)
+cdp.use_port(25692)
 P=[0,0]
 def ok(n,c,i=""): P[0]+=bool(c); P[1]+=1; print("PASS" if c else "FAIL",n,"" if c else str(i)[:500],flush=True)
-R="http://127.0.0.1:55692"; B=R+"/api/v1"
+R="http://127.0.0.1:25692"; B=R+"/api/v1"
 def hdr(u): return {"Authorization":"Bearer "+cdp.login_token(R,u)}
 async def closed_with(ws):
     try:
@@ -32,7 +32,7 @@ async def t(c):
     await c.js(f"[...{card('First board')}.querySelectorAll('.card-ask button')].find(b=>b.textContent==='Cancel').click()")
     ok("cancel",await c.js(f"!{card('First board')}.querySelector('.card-ask')&&!{card('First board')}.querySelector('.card-meta').hidden") and get("tester",b1)==200)
     # someone else has it open
-    ws=await websockets.connect(f"ws://127.0.0.1:55692/api/v1/whiteboards/{b2}/ws?token={H['other']['Authorization'][7:]}"); await ws.send('{"type":"subscribe","since_seq":0}')
+    ws=await websockets.connect(f"ws://127.0.0.1:25692/api/v1/whiteboards/{b2}/ws?token={H['other']['Authorization'][7:]}"); await ws.send('{"type":"subscribe","since_seq":0}')
     await c.js(card("Second board")+".querySelector('.card-del').click()"); await c.js(f"[...{card('Second board')}.querySelectorAll('.card-ask button')].find(b=>b.textContent==='Delete').click()")
     await c.until(card("Second board")+"===undefined&&document.querySelectorAll('.card').length===3"); ok("deleted from the card",get("tester",b2)==404 and get("other",b2)==404)
     code=await closed_with(ws); ok("closed for someone who had it open",code==4004,code)

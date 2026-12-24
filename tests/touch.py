@@ -1,6 +1,6 @@
 import asyncio, base64, json
 import harness as cdp
-cdp.use_port(55681); login_token = cdp.login_token; SP = cdp.SP
+cdp.use_port(25681); login_token = cdp.login_token; SP = cdp.SP
 
 
 async def test(c):
@@ -12,10 +12,10 @@ async def test(c):
         await t("End")
     res=[]
     def ok(name,c,info=""): res.append(bool(c)); print("PASS" if c else "FAIL",name,info)
-    await cmd("Runtime.enable"); await cmd("Page.enable"); await cmd("Network.setCookie",name="wb_session",value=login_token("http://127.0.0.1:55681"),url="http://127.0.0.1:55681")
+    await cmd("Runtime.enable"); await cmd("Page.enable"); await cmd("Network.setCookie",name="wb_session",value=login_token("http://127.0.0.1:25681"),url="http://127.0.0.1:25681")
     await cmd("Emulation.setDeviceMetricsOverride",width=390,height=844,deviceScaleFactor=2,mobile=True)
     await cmd("Emulation.setTouchEmulationEnabled",enabled=True,maxTouchPoints=5)
-    await cmd("Page.navigate",url="http://127.0.0.1:55681/")
+    await cmd("Page.navigate",url="http://127.0.0.1:25681/")
     await until("document.readyState==='complete' && typeof S!=='undefined' && !!S.userId")
     await js("createBoard()"); await until("S.wsReady")
     L="[...S.elements.values()].filter(e=>!e.deleted)"

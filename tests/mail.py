@@ -28,10 +28,10 @@ def serve():
 threading.Thread(target=serve,daemon=True).start()
 os.environ.update(MAIL_BACKEND="smtp",SMTP_HOST="127.0.0.1",SMTP_PORT=str(SMTP_PORT),SMTP_SECURITY="none",MAIL_FROM="Drawl <noreply@drawl.test>",PUBLIC_URL="https://drawl.test")
 import harness as cdp
-cdp.use_port(55694)
+cdp.use_port(25694)
 P=[0,0]
 def ok(n,c,i=""): P[0]+=bool(c); P[1]+=1; print("PASS" if c else "FAIL",n,"" if c else str(i)[:600],flush=True)
-R="http://127.0.0.1:55694"; B=R+"/api/v1"
+R="http://127.0.0.1:25694"; B=R+"/api/v1"
 def hdr(u): return {"Authorization":"Bearer "+cdp.login_token(R,u)}
 def waitmail(n,secs=8):
     end=time.time()+secs

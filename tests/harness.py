@@ -57,7 +57,7 @@ def server(port, environ, before=""):
             log.flush(); return os.pread(log.fileno(), 1 << 20, 0).decode(errors="replace")
         p.said = said
         try:
-            wait(lambda: urllib.request.urlopen(f"http://127.0.0.1:{port}/health"))
+            answers(p, f"http://127.0.0.1:{port}", said)
             yield p
         finally:
             p.terminate()
@@ -68,7 +68,10 @@ def server(port, environ, before=""):
 
 
 def use_port(port):
-    """The port this set's server listens on. Each set has its own, so sets can run side by side."""
+    """The port this set's server listens on. Each set has its own, so sets can run side by side.
+
+    Keep them below 32768: Linux gives higher ones to outgoing connections, which then block the server.
+    """
     CTL["port"] = int(port)
 
 
@@ -114,6 +117,15 @@ def wait(f, n=30):
             if time.time() - t > n:
                 raise
             time.sleep(.1)
+
+
+def answers(p, base, said=lambda: "its message is above"):
+    """Wait until the server in process `p` answers. Stops at once if it has ended."""
+    def ask():
+        if p.poll() is not None:
+            raise SystemExit(f"Error: the server stopped before it answered: {said().strip()[-500:]}")
+        return urllib.request.urlopen(base + "/health", timeout=5)
+    wait(ask)
 
 
 class Page:
@@ -188,7 +200,7 @@ def run(test, host="127.0.0.1"):
     ch = subprocess.Popen(chrome_args(profile), stderr=subprocess.DEVNULL)
 
     async def main():
-        wait(lambda: urllib.request.urlopen(f"http://{host}:{port}/health"))
+        answers(CTL["p"], f"http://{host}:{port}")
         dev = wait(lambda: open(profile + "/DevToolsActivePort").read().split()[0])
         tgt = wait(lambda: [t for t in json.load(urllib.request.urlopen(f"http://127.0.0.1:{dev}/json")) if t["type"] == "page"][0])
         async with websockets.connect(tgt["webSocketDebuggerUrl"], max_size=None) as ws:

@@ -1,8 +1,8 @@
 import harness as cdp, asyncio, base64, hashlib, json, os, sys, requests, subprocess, threading, time, jwt
-cdp.use_port(55683)
+cdp.use_port(25683)
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit, urlencode
-P="55683"; H="127.0.0.1:"+P; B=f"http://{H}/api/v1"; PW="test-password-1"; PY=cdp.PYTHON
+P="25683"; H="127.0.0.1:"+P; B=f"http://{H}/api/v1"; PW="test-password-1"; PY=cdp.PYTHON
 def ok(n,c,i=""): print("PASS" if c else "FAIL",n,i if not c else "")
 F={"claims":{},"codes":{},"bad":{},"mode":"","seen":None}
 class I(BaseHTTPRequestHandler):
